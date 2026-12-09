@@ -1,0 +1,255 @@
+Okay, before continuing, this is the "main algorithm" of spotify, why would they made something like this, because the mix feature isn't good, the shuffler queue the same song on even if I confure that I don't want that, they take off Dj livi, but they are adding a new one I think. But I don't know if I'm trying to solve something that is unnecesary or what. Because at least for me is not solved
+
+Worked for 1m 29s
+Spotify is solving a different problem from the one you're describing
+After reading Spotify's own engineering explanation of Shuffle, I think there's a more precise answer to your concern:
+
+Your problem is legitimate, but Spotify has already solved parts of it—and is actively developing features that overlap with your idea.
+
+That doesn't invalidate your project. It does mean we need to distinguish what Spotify is actually optimizing from what you want.
+
+1. Spotify publicly explained how its Shuffle algorithm works
+On November 13, 2025, Spotify published Shuffle: Making Random Feel More Human.
+
+Its engineers explained that the original Shuffle was based on mathematically random permutations. But genuinely random sequences can feel repetitive, even when nothing is technically wrong.
+
+To address that, Spotify introduced Fewer Repeats.
+
+Spotify's documented Fewer Repeats approach
+
+Generate multiple random playlist sequences
+
+Several candidate orders for the same songs
+Calculate a freshness score
+
+Queue A
+
+38
+Queue B
+
+91
+Queue C
+
+64
+Illustrative scores only. Recent tracks appearing earlier are penalized.
+Select the freshest candidate
+
+The selected sequence is used for playback
+Spotify considers how recently you listened to tracks, including plays outside the current playlist. Songs played recently receive a penalty, especially if they appear early in a candidate queue. The highest-scoring sequence wins. 
+
+Spotify Engineering
+
+What is missing from this documented algorithm?
+
+There is no stated objective for maintaining emotional continuity, matching songs to your current mood, or learning which musical transitions you prefer.
+
+Compare the objectives:
+
+Spotify's Fewer Repeats
+
+Your proposed system
+
+Reduce recently repeated tracks
+
+Avoid repetition and jarring transitions
+
+Preserve randomness
+
+Preserve a coherent musical direction
+
+Optimize freshness
+
+Optimize session experience
+
+Consider recent plays
+
+Consider current context and listening intent
+
+Shuffle a playlist
+
+Intelligently sequence the playlist
+
+That is a real difference in problem formulation.
+
+Why would Spotify choose this approach?
+Spotify hasn't published every product trade-off, but its engineering explanation gives a strong clue: it wanted to reduce repetition while preserving the familiar behavior of Shuffle.
+
+A mood-aware algorithm would impose different constraints and could repeatedly group similar music together. That's desirable for your use case, but not necessarily for someone who presses Shuffle specifically to get unpredictable variety.
+
+Spotify serves both kinds of listeners. A single default algorithm cannot perfectly satisfy both objectives.
+
+2. Spotify already has a closer competitor to your idea: Smart Reorder
+This is the feature I would investigate most seriously before continuing.
+
+Spotify introduced Mix in August 2025, followed by Smart Reorder on February 25, 2026. Smart Reorder automatically rearranges a mixed playlist based on tempo (BPM) and musical key. 
+
+Spotify
++1
+
+However, BPM and musical key do not necessarily describe emotional compatibility.
+
+For example, two tracks might share a similar tempo and compatible keys, but one could feel aggressive and the other melancholic. They may mix smoothly from a technical DJ perspective without producing the emotional continuity you want.
+
+Here is the competitive landscape as it stands:
+
+Spotify feature
+
+What it primarily does
+
+Does it solve your specific problem?
+
+Fewer Repeats
+
+Prioritizes freshness among random sequences
+
+No
+
+Smart Shuffle
+
+Adds recommended tracks to the listening experience
+
+No
+
+Mix + Smart Reorder
+
+Rearranges tracks using BPM and key
+
+Partially
+
+AI DJ
+
+Creates personalized listening sessions with user requests
+
+Partially, but not restricted to your chosen playlist
+
+Prompted Playlist
+
+Generates playlists from a mood or natural-language request
+
+Partially, but a different workflow
+
+Spotify's Prompted Playlist is arguably the biggest long-term competitive threat to your idea. It already accepts detailed mood instructions and uses listening history to construct playlists. As of the latest documented rollout I found, it was limited to selected markets, not confirmed for Bolivia. 
+
+Spotify
++1
+
+The feature gap I can still identify is more specific:
+
+Start with any song in my existing large playlist, preserve my current musical direction, adapt intelligently when I skip songs, and introduce variation without abrupt changes or requiring me to maintain separate playlists.
+
+I couldn't verify that Spotify currently offers that complete workflow.
+
+3. Your repeated-song complaint is not isolated
+There are recent reports that closely resemble what you described.
+
+January 2026 — 1,600-song playlist
+
+Spotify Community
+
+A Premium subscriber using Fewer Repeats reported hearing only about 100–150 songs out of a playlist containing 1,600 tracks. Spotify staff acknowledged reports of repeated sequences and passed the issue for investigation. 
+
+Spotify Community
+
+September 2026 — 5,000+ Liked Songs
+
+Reddit
+
+A listener complained about hearing roughly the same 100 tracks, while also struggling to preserve a particular genre or mood. This is especially close to your use case. 
+
+Reddit
+
+November 7, 2026 — Repeated sequences
+
+Spotify Community
+
+A listener reported the same small sequence repeatedly playing on mobile, while the desktop web player behaved differently. 
+
+Spotify Community
+
+These reports establish that other users experience similar frustrations. They do not establish how widespread the problem is, nor prove that the documented Shuffle algorithm is responsible for every incident.
+
+In fact, repeating the exact same sequence may indicate a queue-state or playback bug, rather than an intentional recommendation decision.
+
+I would separate the two problems:
+
+Repetition: Is Spotify repeatedly selecting a subset of a large library?
+
+Coherence: Even when tracks are diverse and nonrepeating, are the transitions appropriate for the current listening session?
+
+Solving the second problem is more distinctive than attempting to fix an implementation bug in Spotify Shuffle.
+
+4. About DJ Livi: you're right
+Spotify has replaced the Spanish-language DJ voice Livi with Fabi and Nico. On November 10, 2026, Spotify announced nine new DJ voices and an option to disable most commentary between songs. 
+
+Spotify
++1
+
+Spotify's AI DJ adds voice features - you can now request songs, moods, playlists
+
+Spotify's new DJ update
+
+The update expands voice options and commentary controls. It doesn't publicly establish that Spotify has changed the underlying music-sequencing model.
+
+Spotify also reported that 80% of its DJ listeners return weekly. That's a product-engagement statistic reported by Spotify, not evidence that its selections produce superior musical coherence. 
+
+Spotify
+
+5. Does this mean your project is unnecessary?
+I would separate the answer into two levels.
+
+As an engineering portfolio project: It remains worthwhile. You would be investigating an established sequencing problem, comparing approaches, and evaluating quality in a situation where existing products have limitations.
+
+As a new consumer product: The evidence is not yet sufficient. User complaints demonstrate dissatisfaction, not necessarily demand for a separate product. Many listeners might prefer Spotify to add another Shuffle option rather than authorize and operate an independent application.
+
+Spotify also has advantages you do not: access to its audio features, listening histories, experimentation infrastructure, and native playback system. It might introduce a better session-aware Shuffle mode without needing to create a fundamentally new technology.
+
+That is a material competitive risk.
+
+6. What would actually validate the gap?
+Before writing a model, I would compare Spotify against the exact listening experience you're envisioning.
+
+For several listening sessions, use a large, mixed playlist and deliberately start with a particular mood or musical direction. Record the following:
+
+Observation
+
+What it would tell us
+
+How often tracks are repeated
+
+Whether freshness is actually failing
+
+How often you skip because of a mood mismatch
+
+Whether continuity is the primary problem
+
+How often you skip for unrelated reasons
+
+Whether skips are reliable feedback
+
+Whether Smart Reorder improves the experience
+
+How much Spotify already solves
+
+Whether you can remain in the intended mood for 30–60 minutes
+
+Whether session coherence is satisfactory
+
+You could also compare manually curated short sequences against Shuffle and Smart Reorder, without developing anything.
+
+If the existing tools already make the experience satisfactory, your original hypothesis is weakened.
+
+If they do not, you would have a much clearer statement of what your project needs to improve.
+
+My conclusion
+I think you're identifying a real distinction between what Spotify knows you like and what you want to hear right now, in a particular order.
+
+Spotify is already working on the surrounding problem through Shuffle improvements, Smart Reorder, Prompted Playlist, and AI DJ. It would be incorrect to say the company simply hasn't considered mood or listening continuity.
+
+But I have not found evidence that its current features fully address your particular use case: dynamic, emotionally coherent sequencing within a fixed, heterogeneous personal library.
+
+That makes the problem worth investigating, though not yet validated as a broader market opportunity.
+
+And there's one perspective I would keep in mind for your portfolio: you don't have to outperform Spotify's entire recommendation system. You would need to demonstrate a measurable improvement over Spotify's available sequencing methods for one clearly defined use case.
+
+That is a much more defensible—and technically interesting—goal.
+

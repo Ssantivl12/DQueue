@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "DQueue",
+    "slug": "dqueue",
+    "version": "0.1.0",
+    "userInterfaceStyle": "light",
+    "android": {
+      "package": "dev.dqueue.app"
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
+    ]
+  }
+}
