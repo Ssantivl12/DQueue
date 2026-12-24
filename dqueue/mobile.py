@@ -7,7 +7,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
@@ -82,3 +83,22 @@ def mobile_router(database: Path) -> APIRouter:
         return {"accepted": [event.id for event in batch.events]}
 
     return router
+
+
+def create_app(database: Path | None = None) -> FastAPI:
+    """Serve only the phone receiver, independently of the desktop catalog."""
+    path = database or Path(os.environ["DQUEUE_DB"])
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://127.0.0.1:8000"],
+        allow_methods=["POST"],
+        allow_headers=["Content-Type", "Authorization"],
+    )
+    app.include_router(mobile_router(path))
+
+    @app.get("/")
+    def health():
+        return {"service": "DQueue", "status": "ok"}
+
+    return app

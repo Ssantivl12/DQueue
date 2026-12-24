@@ -2,7 +2,7 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
-from dqueue.main import create_app
+from dqueue.mobile import create_app
 
 
 def test_mobile_sync_is_private_and_idempotent(tmp_path, monkeypatch):
@@ -37,4 +37,19 @@ def test_mobile_sync_is_private_and_idempotent(tmp_path, monkeypatch):
     assert client.post(url, json=conflict, headers=headers).status_code == 409
     with sqlite3.connect(path) as db:
         assert db.execute("select count(*) from mobile_events").fetchone() == (1,)
-        assert db.execute("select count(*) from sessions").fetchone() == (0,)
+        assert db.execute("select name from sqlite_master where type='table'").fetchall() == [
+            ("mobile_events",)
+        ]
+
+
+def test_receiver_serves_only_mobile_endpoints(tmp_path):
+    client = TestClient(create_app(tmp_path / "phone.sqlite3"))
+    assert client.get("/").json() == {"service": "DQueue", "status": "ok"}
+    for url in ("/docs", "/openapi.json", "/api/spotify/status", "/api/sessions"):
+        assert client.get(url).status_code == 404
+    headers = {
+        "origin": "http://127.0.0.1:8000",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization,content-type",
+    }
+    assert client.options("/api/mobile/events", headers=headers).status_code == 200
