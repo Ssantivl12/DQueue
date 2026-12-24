@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .catalog import enrich_tracks, stats
+from .mobile import mobile_router
 from .sequence import Action, Session, Track, apply, has_features, make_session
 from .spotify import spotify_router
 
@@ -59,9 +60,9 @@ def create_app(database: Path | None = None) -> FastAPI:
     origins = os.environ.get("DQUEUE_CORS_ORIGINS", "http://localhost:8081,http://127.0.0.1:8081")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=origins.split(","),
+        allow_origins=[*origins.split(","), "http://127.0.0.1:8000"],
         allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Authorization"],
         allow_credentials=True,
     )
 
@@ -175,6 +176,7 @@ def create_app(database: Path | None = None) -> FastAPI:
             transient.clear()
 
     app.include_router(spotify_router(DATA, purge_spotify_sessions))
+    app.include_router(mobile_router(db_path))
 
     media = DATA / "media"
     if media.is_dir():
