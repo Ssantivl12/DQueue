@@ -1,5 +1,7 @@
+import hashlib
 import sqlite3
 
+import pytest
 from fastapi.testclient import TestClient
 
 from dqueue.mobile import create_app
@@ -40,6 +42,77 @@ def test_mobile_sync_is_private_and_idempotent(tmp_path, monkeypatch):
         assert db.execute("select name from sqlite_master where type='table'").fetchall() == [
             ("mobile_events",)
         ]
+
+
+def test_independent_mobile_accounts(tmp_path, monkeypatch):
+    registry = tmp_path / "users"
+    registry.mkdir()
+    monkeypatch.setenv("DQUEUE_SYNC_USERS", str(registry))
+    monkeypatch.setenv("DQUEUE_SYNC_TOKEN", "disabled-fallback")
+    path = tmp_path / "mobile.sqlite3"
+    endpoint = "/api/mobile/events"
+    event = {
+        "id": "a" * 32,
+        "session": "b" * 32,
+        "revision": 1,
+        "pass_number": 1,
+        "kind": "direction",
+        "direction": "seguir",
+        "automatic": 0,
+    }
+    for name, key in [("mobile", "alice"), ("c" * 32, "bob")]:
+        (registry / f"{name}.sha256").write_text(hashlib.sha256(key.encode()).hexdigest())
+    client = TestClient(create_app(path))
+
+    def send(token, /, **changes):
+        return client.post(
+            endpoint,
+            headers={"authorization": "Bearer " + token},
+            json={"events": [{**event, **changes}]},
+        )
+
+    assert send("disabled-fallback").status_code == 401
+    assert send("unknown").status_code == 401
+    assert (
+        client.post(
+            endpoint,
+            headers=[("Authorization", "Bearer alice"), ("Authorization", "Bearer bob")],
+            json={"events": [event]},
+        ).status_code
+        == 401
+    )
+    for field in ("user", "owner", "audio", "filename", "spotify_uri", "title", "token"):
+        assert send("bob", **{field: "private"}).status_code == 422
+    assert not list(tmp_path.glob("*.sqlite3"))
+    for _ in range(2):
+        assert send("alice", direction="energia").status_code == 200
+        assert send("bob", direction="calma").status_code == 200
+    assert send("bob", direction="energia").status_code == 409
+    for account, value in [("mobile", "energia"), ("c" * 32, "calma")]:
+        with sqlite3.connect(tmp_path / f"{account}.sqlite3") as db:
+            assert db.execute(
+                "select json_extract(payload, '$.direction') from mobile_events"
+            ).fetchall() == [(value,)]
+    assert client.get(endpoint, headers={"authorization": "Bearer bob"}).status_code == 405
+    (registry / "mobile.sha256").unlink()
+    client = TestClient(create_app(path))
+    assert send("alice").status_code == 401
+    assert send("bob", direction="calma").status_code == 200
+    (registry / ("c" * 32 + ".sha256")).unlink()
+    client = TestClient(create_app(path))
+    assert send("disabled-fallback").status_code == 503
+
+
+def test_ambiguous_or_invalid_accounts_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("DQUEUE_SYNC_USERS", str(tmp_path))
+    key = hashlib.sha256(b"unique").hexdigest()
+    (tmp_path / "mobile.sha256").write_text(key)
+    for filename, digest in [("other", key), ("d" * 32, key), ("e" * 32, "invalid")]:
+        file = tmp_path / f"{filename}.sha256"
+        file.write_text(digest)
+        with pytest.raises(ValueError):
+            create_app(tmp_path / "mobile.sqlite3")
+        file.unlink()
 
 
 def test_receiver_serves_only_mobile_endpoints(tmp_path):

@@ -1,13 +1,15 @@
 """Receive opt-in offline events from the user's phone. No audio or Spotify data."""
 
+import hashlib
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -52,17 +54,52 @@ class Batch(BaseModel):
     events: list[Event] = Field(min_length=1, max_length=100)
 
 
+def _accounts(database: Path) -> dict[bytes, Path]:
+    """Use only operator-assigned identities. Never accept a database or user from the phone."""
+    directory = os.getenv("DQUEUE_SYNC_USERS")
+    if directory is not None:
+        root = Path(directory)
+        if not directory or not root.is_dir():
+            raise ValueError("Invalid sync directory")
+        accounts = {}
+        for file in root.glob("*.sha256"):
+            if file.is_symlink() or not re.fullmatch(r"mobile|[a-f0-9]{32}", file.stem):
+                raise ValueError("Invalid account file")
+            digest = file.read_text(encoding="ascii").strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", digest):
+                raise ValueError("Invalid key digest")
+            key = bytes.fromhex(digest)
+            if key in accounts or key == hashlib.sha256(b"").digest():
+                raise ValueError("Duplicate or empty credential")
+            target = database.with_name(file.stem + ".sqlite3")
+            if target.is_symlink() or (target.exists() and target.stat().st_nlink != 1):
+                raise ValueError("Invalid sync database")
+            accounts[key] = target
+        return accounts
+
+    # Single-user development mode. Never fall back to it in a managed deployment.
+    token = os.getenv("DQUEUE_SYNC_TOKEN", "")
+    return {hashlib.sha256(token.encode()).digest(): database} if token else {}
+
+
 def mobile_router(database: Path) -> APIRouter:
     router = APIRouter()
-    token = os.getenv("DQUEUE_SYNC_TOKEN", "")
+    accounts = _accounts(database)
+
+    def authenticate(request: Request) -> Path:
+        if not accounts:
+            raise HTTPException(503, "Sincronización desactivada.")
+        headers = request.headers.getlist("authorization")
+        if len(headers) == 1 and headers[0].startswith("Bearer "):
+            digest = hashlib.sha256(headers[0][7:].encode()).digest()
+            for key, path in accounts.items():
+                if secrets.compare_digest(key, digest):
+                    return path
+        raise HTTPException(401, "Clave de sincronización inválida.")
 
     @router.post("/api/mobile/events")
-    def receive(batch: Batch, authorization: str = Header(default="")) -> dict:
-        if not token:
-            raise HTTPException(503, "Sincronización desactivada.")
-        if not secrets.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
-            raise HTTPException(401, "Clave de sincronización inválida.")
-        with closing(sqlite3.connect(database)) as db, db:
+    def receive(batch: Batch, target: Annotated[Path, Depends(authenticate)]) -> dict:
+        with closing(sqlite3.connect(target)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS mobile_events (
                 id TEXT PRIMARY KEY, session TEXT NOT NULL, revision INTEGER NOT NULL,
                 payload TEXT NOT NULL, received_at TEXT DEFAULT CURRENT_TIMESTAMP
