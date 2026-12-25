@@ -13,6 +13,8 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import mobile_auth
+
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 TrackNumber = Annotated[int, Field(ge=1, le=10000)]
 Score = Annotated[int, Field(ge=1, le=5)]
@@ -84,9 +86,10 @@ def _accounts(database: Path) -> dict[bytes, Path]:
 
 def mobile_router(database: Path) -> APIRouter:
     router = APIRouter()
-    accounts = _accounts(database)
+    client = os.environ.get("DQUEUE_MOBILE_CLIENT_ID")
+    accounts = _accounts(database) if client is None else {}
 
-    def authenticate(request: Request) -> Path:
+    def legacy(request: Request) -> Path:
         if not accounts:
             raise HTTPException(503, "Sincronización desactivada.")
         headers = request.headers.getlist("authorization")
@@ -96,6 +99,11 @@ def mobile_router(database: Path) -> APIRouter:
                 if secrets.compare_digest(key, digest):
                     return path
         raise HTTPException(401, "Clave de sincronización inválida.")
+
+    authenticate = legacy
+    if client is not None:
+        pepper = Path(os.environ["DQUEUE_MOBILE_PEPPER_FILE"]).read_bytes()
+        authenticate = mobile_auth.attach(router, database, client, pepper)
 
     @router.post("/api/mobile/events")
     def receive(batch: Batch, target: Annotated[Path, Depends(authenticate)]) -> dict:
@@ -129,7 +137,7 @@ def create_app(database: Path | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:8000"],
-        allow_methods=["POST"],
+        allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "Authorization"],
     )
     app.include_router(mobile_router(path))
