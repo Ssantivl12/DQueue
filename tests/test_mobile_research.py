@@ -121,3 +121,65 @@ def test_no_public_writes_or_metadata(service):
         assert client.post(URL, headers=headers, json={**data, **bad}).status_code == 422
     assert client.post("/api/mobile/logout", headers=headers).status_code == 204
     assert client.post(URL, headers=headers, json=data).status_code == 401
+
+
+def test_common_pool_no_profile_required(service, tmp_path):
+    client, login = service
+    a, alice = login("alice")
+    _, bob = login("bob")
+
+    def sync(headers, gaps=None, after=0):
+        payload = {"pool": "recordings-v1", "gaps": gaps or [], "after": after}
+        response = client.post(URL, headers=headers, json=payload)
+        assert response.status_code == 200
+        return response.json()
+
+    def pending():
+        return operate(tmp_path, "shared", "pending", {})["items"]
+
+    assert not sync(alice, [GAP, GAP])["changes"]
+    assert not sync(bob, [{**GAP, "missing": 1}])["changes"]
+    assert len(pending()) == 1 and len(pending()[0]["missing"]) == 4
+    assert not list(tmp_path.glob("spotify-*.sqlite3"))
+    entry = {
+        "ref": KEY[:12],
+        "method": "personal",
+        "values": {"tags": ["nostalgia"]},
+        "previous": 0,
+        "source": "private evidence",
+    }
+    with pytest.raises(ValueError):
+        operate(tmp_path, "shared", "save", entry)
+    operate(tmp_path, "shared", "save", {**entry, "method": "hypothesis"})
+    assert not sync(bob)["changes"]
+    publication = {**entry, "previous": 1, "method": "curated"}
+    result = operate(tmp_path, "shared", "save", publication)
+    assert operate(tmp_path, "shared", "save", publication) == result
+    assert operate(tmp_path, "shared", "save", {**publication, "previous": 2}) == result
+    assert operate(tmp_path, "shared", "save", {**publication, "previous": 2, "source": "another"})[
+        "unchanged"
+    ]
+    assert len(operate(tmp_path, "shared", "history", {"ref": KEY[:12]})) == 2
+    assert result["revision"] == 2
+    shared = sync(alice)
+    assert sync(bob) == shared
+    assert shared["changes"] == [{"key": KEY, "revision": 2, "values": {"tags": ["nostalgia"]}}]
+    assert not sync(bob, [GAP], 2)["changes"]
+    assert len(pending()) == 1 and "tags" not in pending()[0]["missing"]
+    # Legacy and shared requests can never read each other's revisions.
+    private = client.post(URL, headers=alice, json={"after": 0, "gaps": [GAP]})
+    assert not private.json()["changes"]
+    operate(tmp_path, a, "save", entry)
+    assert sync(alice) == sync(bob) == shared
+    full = {
+        **entry,
+        "previous": 2,
+        "method": "measured",
+        "values": {"tempo": 90, "ab_loudness": 0, "onset_rate": 3},
+    }
+    operate(tmp_path, "shared", "save", full)
+    sync(alice, [GAP])
+    assert not pending()
+    assert (
+        client.post(URL, json={"pool": "recordings-v1", "after": 0, "gaps": []}).status_code == 401
+    )

@@ -1,4 +1,4 @@
-"""Account-scoped catalog corrections. Only the local SSH operator can publish."""
+"""Shared recording catalog and isolated legacy corrections. Only the local SSH operator can publish."""
 
 import json
 import re
@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+POOL = "recordings-v1"
 FIELDS = ("tempo", "ab_loudness", "onset_rate", "tags")
 Mood = Annotated[str, Field(pattern=r"^[a-záéíóúüñ][a-záéíóúüñ0-9_]{1,31}$")]
 Fingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -27,6 +28,7 @@ class Gap(Strict):
 
 
 class Exchange(Strict):
+    pool: Literal["recordings-v1"] | None = None
     after: int = Field(ge=0, le=2**53 - 1)
     gaps: list[Gap] = Field(max_length=1000)
 
@@ -41,7 +43,7 @@ class Values(Strict):
 class Review(Strict):
     ref: str = Field(pattern=r"^[a-f0-9]{12}$")
     previous: int = Field(ge=0)
-    method: Literal["measured", "documented", "personal", "hypothesis", "retract"]
+    method: Literal["measured", "documented", "personal", "curated", "hypothesis", "retract"]
     source: str = Field(min_length=1, max_length=500)
     note: str = Field(default="", max_length=500)
     values: Values
@@ -56,7 +58,7 @@ class Review(Strict):
                 raise ValueError("Para retirar usa null")
         elif None in data.values():
             raise ValueError("Solo se admite null al retirar")
-        if self.method in ("personal", "hypothesis") and set(data) != {"tags"}:
+        if self.method in ("personal", "curated", "hypothesis") and set(data) != {"tags"}:
             raise ValueError("Una impresión personal solo puede proponer etiquetas")
         if self.values.tags and len(set(self.values.tags)) != len(self.values.tags):
             raise ValueError("Etiquetas repetidas")
@@ -75,18 +77,33 @@ def _schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS reviewed ON reviews(key,revision)")
 
 
+def pool_path(directory: Path):
+    path = directory / "recordings-v1.sqlite3"
+    if path.is_symlink() or (path.exists() and path.stat().st_nlink != 1):
+        raise ValueError("Base compartida inválida")
+    return path
+
+
 def attach(router: APIRouter, authenticate):
     @router.post("/api/mobile/research")
     def exchange(body: Exchange, target: Annotated[Path, Depends(authenticate)]) -> dict:
+        # Only explicitly versioned recording keys are portable. Never copy a user's
+        # historical fingerprints, reviews, events or profile into the common pool.
+        if body.pool == POOL:
+            target = pool_path(target.parent)
         if not body.gaps and not target.exists():
             return {"accepted": 0, "changes": [], "more": False}
+        masks = {}
+        for gap in body.gaps:
+            masks[gap.key, gap.coded] = masks.get((gap.key, gap.coded), 0) | gap.missing
         with closing(sqlite3.connect(target)) as db, db:
             _schema(db)
             db.executemany(
                 """INSERT INTO research(key,coded,missing) VALUES (?,?,?)
                 ON CONFLICT(key) DO UPDATE SET last_seen=CURRENT_TIMESTAMP,
-                missing=excluded.missing, coded=excluded.coded""",
-                [(g.key, g.coded, g.missing) for g in body.gaps],
+                missing=research.missing | excluded.missing
+                WHERE research.coded=excluded.coded AND (research.missing | excluded.missing)!=research.missing""",
+                [(key, coded, mask) for (key, coded), mask in masks.items()],
             )
             rows = db.execute(
                 "SELECT revision,key,patch FROM research WHERE revision>? ORDER BY revision LIMIT 501",
@@ -117,22 +134,38 @@ def review(db, entry: Review):
     last = db.execute(
         "SELECT coalesce(max(revision),0) FROM reviews WHERE key=?", (key,)
     ).fetchone()[0]
+    evidence = entry.model_dump_json(exclude_unset=True)
+    if last:
+        prior, published_before = db.execute(
+            "SELECT evidence,published FROM reviews WHERE revision=?", (last,)
+        ).fetchone()
+        # A lost response or resubmission with the refreshed cursor is still one review.
+        previous_entry = Review.model_validate_json(prior)
+        if (
+            previous_entry.model_copy(update={"previous": entry.previous}) == entry
+            and previous_entry.values.model_fields_set == entry.values.model_fields_set
+        ):
+            return {"ref": entry.ref, "revision": last, "published": bool(published_before)}
     if last != entry.previous:
         raise ValueError("La revisión cambió. Consulta el historial antes de editar.")
     published = entry.method != "hypothesis"
-    revision = db.execute(
-        "INSERT INTO reviews(key,evidence,published) VALUES (?,?,?)",
-        (key, entry.model_dump_json(exclude_unset=True), published),
-    ).lastrowid
     if published:
         patch = json.loads(
             db.execute("SELECT patch FROM research WHERE key=?", (key,)).fetchone()[0]
         )
+        original = patch.copy()
         for field, value in entry.values.model_dump(exclude_unset=True).items():
             if value is None:
                 patch.pop(field, None)
             else:
                 patch[field] = value
+        if patch == original:
+            return {"ref": entry.ref, "revision": last, "published": False, "unchanged": True}
+    revision = db.execute(
+        "INSERT INTO reviews(key,evidence,published) VALUES (?,?,?)",
+        (key, evidence, published),
+    ).lastrowid
+    if published:
         db.execute(
             "UPDATE research SET patch=?,revision=? WHERE key=?", (json.dumps(patch), revision, key)
         )
@@ -160,18 +193,26 @@ def pending(db):
 
 
 def operate(directory: Path, profile: str, command: str, body: dict):
-    if not re.fullmatch("[a-f0-9]{12}", profile):
-        raise ValueError("Perfil inválido")
-    paths = list(directory.glob(f"spotify-{profile}*.sqlite3"))
-    if len(paths) != 1 or not re.fullmatch("spotify-[a-f0-9]{64}", paths[0].stem):
-        raise ValueError("Perfil inexistente o ambiguo")
-    path = paths[0]
-    if path.is_symlink() or path.stat().st_nlink != 1:
-        raise ValueError("Base inválida")
+    if profile == "shared":
+        path = pool_path(directory)
+        if command == "save" and body.get("method") == "personal":
+            raise ValueError("Las valoraciones personales no se publican en el catálogo común")
+    else:
+        if not re.fullmatch("[a-f0-9]{12}", profile):
+            raise ValueError("Perfil inválido")
+        paths = list(directory.glob(f"spotify-{profile}*.sqlite3"))
+        if len(paths) != 1 or not re.fullmatch("spotify-[a-f0-9]{64}", paths[0].stem):
+            raise ValueError("Perfil inexistente o ambiguo")
+        path = paths[0]
+        if path.is_symlink() or path.stat().st_nlink != 1:
+            raise ValueError("Base inválida")
     with closing(sqlite3.connect(path)) as db, db:
         _schema(db)
         if command == "pending":
-            return {"namespace": path.stem[8:], "items": list(pending(db))}
+            return {
+                "namespace": POOL if profile == "shared" else path.stem[8:],
+                "items": list(pending(db)),
+            }
         if command == "history":
             key = _key(db, body["ref"])
             return [
