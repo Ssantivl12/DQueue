@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import mobile_auth, mobile_research
+from . import mobile_auth, mobile_feedback, mobile_research
 
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 TrackNumber = Annotated[int, Field(ge=1, le=10000)]
@@ -105,6 +105,7 @@ def mobile_router(database: Path) -> APIRouter:
         pepper = Path(os.environ["DQUEUE_MOBILE_PEPPER_FILE"]).read_bytes()
         authenticate = mobile_auth.attach(router, database, client, pepper)
         mobile_research.attach(router, authenticate)
+        mobile_feedback.attach(router, authenticate)
 
     @router.post("/api/mobile/events")
     def receive(batch: Batch, target: Annotated[Path, Depends(authenticate)]) -> dict:

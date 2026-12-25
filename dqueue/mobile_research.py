@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Literal
 
+import httpx
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -28,12 +29,18 @@ class Gap(Strict):
 
 
 class Exchange(Strict):
+    emotion: bool = False
     pool: Literal["recordings-v1"] | None = None
     after: int = Field(ge=0, le=2**53 - 1)
     gaps: list[Gap] = Field(max_length=1000)
 
 
 class Values(Strict):
+    valence: float | None = Field(default=None, ge=0, le=1)
+    arousal: float | None = Field(default=None, ge=0, le=1)
+    scores: dict[Mood, Annotated[float, Field(ge=0, le=1)]] | None = Field(
+        default=None, min_length=1, max_length=12
+    )
     tempo: float | None = Field(default=None, gt=0, le=400)
     ab_loudness: float | None = Field(default=None, ge=0, le=1)
     onset_rate: float | None = Field(default=None, ge=0, le=100)
@@ -58,8 +65,15 @@ class Review(Strict):
                 raise ValueError("Para retirar usa null")
         elif None in data.values():
             raise ValueError("Solo se admite null al retirar")
-        if self.method in ("personal", "curated", "hypothesis") and set(data) != {"tags"}:
+        if self.method == "personal" and set(data) != {"tags"}:
             raise ValueError("Una impresión personal solo puede proponer etiquetas")
+        if self.method in ("curated", "hypothesis") and not set(data) <= {
+            "tags",
+            "scores",
+            "valence",
+            "arousal",
+        }:
+            raise ValueError("La interpretación no reemplaza medidas acústicas")
         if self.values.tags and len(set(self.values.tags)) != len(self.values.tags):
             raise ValueError("Etiquetas repetidas")
         return self
@@ -112,7 +126,13 @@ def attach(router: APIRouter, authenticate):
         return {
             "accepted": len(body.gaps),
             "changes": [
-                {"revision": rev, "key": key, "values": json.loads(patch)}
+                {
+                    "revision": rev,
+                    "key": key,
+                    "values": {
+                        k: v for k, v in json.loads(patch).items() if body.emotion or k in FIELDS
+                    },
+                }
                 for rev, key, patch in rows[:500]
             ],
             "more": len(rows) > 500,
@@ -229,13 +249,18 @@ def operate(directory: Path, profile: str, command: str, body: dict):
 
 if __name__ == "__main__":
     try:
-        print(
-            json.dumps(
-                operate(
-                    Path("/srv/apps/dqueue/data"), sys.argv[1], sys.argv[2], json.load(sys.stdin)
-                )
-            )
+        result = operate(
+            Path("/srv/apps/dqueue/data"), sys.argv[1], sys.argv[2], json.load(sys.stdin)
         )
+        if sys.argv[1:3] == ["shared", "save"] and result.get("published"):
+            try:
+                with httpx.Client(trust_env=False, timeout=3) as client:
+                    client.post(
+                        "http://127.0.0.1:4190/internal/catalog-published"
+                    ).raise_for_status()
+            except httpx.HTTPError:
+                result["notification"] = "deferred"
+        print(json.dumps(result))
     except ValidationError as exc:
         sys.exit(str(exc.errors(include_input=False, include_url=False)))
     except (ValueError, KeyError, IndexError) as exc:

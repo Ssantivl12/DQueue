@@ -183,3 +183,134 @@ def test_common_pool_no_profile_required(service, tmp_path):
     assert (
         client.post(URL, json={"pool": "recordings-v1", "after": 0, "gaps": []}).status_code == 401
     )
+
+
+def test_feelings_are_private_idempotent_and_reversible(service, tmp_path):
+    client, login = service
+    _, alice = login("alice")
+    _, bob = login("bob")
+    vote = {"id": "1" * 32, "key": KEY, "valence": 0, "arousal": 4, "tags": ["sad", "nostalgia"]}
+    url = "/api/mobile/feelings"
+
+    def send(headers, observations, after=0):
+        return client.post(
+            url, headers=headers, json={"observations": observations, "after": after}
+        )
+
+    assert send({}, [vote]).status_code == 401
+    assert client.get("/api/mobile/changes").status_code == 401
+    assert client.post("/internal/catalog-published").status_code == 404
+    for bad in (
+        {"owner": "alice"},
+        {"valence": 5},
+        {"arousal": -1},
+        {"tags": ["sad", "sad"]},
+        {"reset": True},
+    ):
+        assert send(alice, [{**vote, **bad}]).status_code == 422
+    first = send(alice, [vote]).json()
+    assert first == send(alice, [vote]).json()
+    assert first["changes"] == [
+        {
+            "version": 1,
+            "key": KEY,
+            "stats": {"n": 1, "valence": 0, "arousal": 4, "tags": {"sad": 1, "nostalgia": 1}},
+        }
+    ]
+    assert not send(bob, []).json()["changes"]
+    assert send(alice, [{**vote, "valence": 4}]).status_code == 409
+    assert send(bob, [{**vote, "valence": 4}]).json()["changes"][0]["stats"]["valence"] == 4
+    other = {**vote, "id": "2" * 32, "valence": 4}
+    assert send(alice, [other], 1).json()["changes"][0]["stats"]["n"] == 2
+    clear = {"id": "3" * 32, "key": KEY, "reset": True}
+    assert send(alice, [clear], 2).json()["changes"][0]["stats"] is None
+    assert not send(alice, [other], 3).json()["changes"]
+    assert send(bob, []).json()["changes"][0]["stats"]["n"] == 1
+    assert not (tmp_path / "recordings-v1.sqlite3").exists()
+    client.post("/api/mobile/logout", headers=alice)
+    assert send(alice, []).status_code == 401
+
+
+def test_emotional_dimensions_are_opt_in_and_versioned(service, tmp_path):
+    client, login = service
+    _, user = login("test")
+    body = {"pool": "recordings-v1", "after": 0, "gaps": [GAP]}
+    client.post(URL, headers=user, json=body)
+    entry = {"ref": KEY[:12], "method": "curated", "source": "independent fixture", "previous": 0}
+    for values in ({"valence": -0.1}, {"arousal": 1.1}, {"scores": {"sad": 2}}):
+        with pytest.raises(ValueError):
+            operate(tmp_path, "shared", "save", {**entry, "values": values})
+    values = {"valence": 0.2, "arousal": 0.8, "tags": ["sad"], "scores": {"sad": 0.95}}
+    operate(tmp_path, "shared", "save", {**entry, "values": values})
+    assert client.post(URL, headers=user, json=body).json()["changes"][0]["values"] == {
+        "tags": ["sad"]
+    }
+    body["emotion"] = True
+    assert client.post(URL, headers=user, json=body).json()["changes"][0]["values"] == values
+
+
+def test_notifications_do_not_disclose_other_accounts():
+    import asyncio
+    from pathlib import Path
+
+    from dqueue.mobile_feedback import Signals
+
+    async def check():
+        hub = Signals()
+        streams = [hub.stream(Path(name), lambda: True) for name in ("a", "b")]
+        for stream in streams:
+            assert await anext(stream) == "data: ready\n\n"
+        hub.notify(Path("a"))
+        assert [e.is_set() for e in hub.listeners] == [True, False]
+        assert await anext(streams[0]) == "data: refresh\n\n"
+        hub.notify()
+        for stream in streams:
+            assert await anext(stream) == "data: refresh\n\n"
+            await stream.aclose()
+        assert not hub.listeners
+
+    asyncio.run(check())
+
+
+def test_live_sse_with_real_http(service):
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    client, login = service
+    _, headers = login("sse")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(
+            uvicorn.Config(client.app, log_level="error", proxy_headers=False, ws="none")
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            with (
+                httpx.Client(base_url=origin, trust_env=False, timeout=5) as api,
+                api.stream("GET", "/api/mobile/changes", headers=headers) as stream,
+            ):
+                assert stream.status_code == 200
+                lines = stream.iter_lines()
+                assert next(lines) == "data: ready" and next(lines) == ""
+                assert api.post("/internal/catalog-published").status_code == 204
+                assert next(lines) == "data: refresh" and next(lines) == ""
+                vote = {"id": "2" * 32, "key": KEY, "valence": 2, "arousal": 3}
+                reply = api.post(
+                    "/api/mobile/feelings",
+                    headers=headers,
+                    json={"after": 0, "observations": [vote]},
+                )
+                assert reply.status_code == 200 and next(lines) == "data: refresh"
+        finally:
+            server.should_exit = True
+            thread.join(timeout=6)
+            assert not thread.is_alive()
