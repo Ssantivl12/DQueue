@@ -184,6 +184,32 @@ def test_proposals_are_private_to_review_and_cannot_publish(service, tmp_path):
     assert not list(tmp_path.glob("spotify-*.sqlite3"))
 
 
+def test_proposal_batches_are_deduplicated_and_never_broadcast(service, tmp_path):
+    client, login = service
+    _, alice = login("alice")
+    _, bob = login("bob")
+    codes = [f"ZZDQ1{i:07d}" for i in range(1001)]
+    for start in range(0, len(codes), 200):
+        gaps = [
+            {
+                **GAP,
+                "key": hashlib.sha256(f"recordings-v1|{code}".encode()).hexdigest(),
+                "proposal": {"isrc": code, "duration_ms": 213000},
+            }
+            for code in codes[start : start + 200]
+        ]
+        payload = {"pool": "recordings-v1", "after": 0, "emotion": True, "gaps": gaps}
+        for account in [alice, alice, bob]:
+            assert client.post(URL, headers=account, json=payload).json() == {
+                "accepted": len(gaps),
+                "changes": [],
+                "more": False,
+            }
+    entries = operate(tmp_path, "shared", "proposals", {})
+    assert len(entries) == len(codes)
+    assert {row["isrc"] for row in entries if row["status"] == "pending"} == set(codes)
+
+
 def test_common_pool_no_profile_required(service, tmp_path):
     client, login = service
     a, alice = login("alice")

@@ -47,7 +47,7 @@ def check(browser, api, apk):
     playlist_reads = []
     version = "C-v1"
     scanning = ""
-    available = 14
+    available = 15
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -71,7 +71,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.12.0" if available == 14 else "0.13.0"},
+                    json={"code": available, "version": "0.12.1" if available == 15 else "0.13.0"},
                     headers=cors,
                 )
             assert url.path in {
@@ -309,6 +309,7 @@ def check(browser, api, apk):
         return page.get_by_role("button", name=label, exact=True)
 
     page.add_init_script("""window.DQueueVault = {
+        diagnostics: visible => {window.diagnosticsVisible=visible;},
         wifi: () => sessionStorage.getItem("cell")!=="true",
         playback: (title,playing,ms,total) => {window.localPlayer={title,playing,ms,total};},
         takeLogin: () => {const data=sessionStorage.getItem("pendingGrant"); sessionStorage.removeItem("pendingGrant"); return data||"";},
@@ -363,12 +364,12 @@ def check(browser, api, apk):
     navigate("Actualizaciones")
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 15
+    available = 16
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 14
+    available = 15
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -425,9 +426,15 @@ def check(browser, api, apk):
     expect(button("Viaje")).to_be_visible(timeout=20000)
     navigate("Sincronización")
     expect(button("Permitir datos móviles")).to_be_visible()
+    page.wait_for_function("window.diagnosticsVisible === true")
+    button("Actualizar catálogo").click()
+    expect(page.get_by_text("Esperando Wi-Fi · Se actualizará automáticamente")).to_be_visible()
+    button("Actualizar biblioteca").click()
+    expect(page.get_by_text("Esperando Wi-Fi · Actualización pendiente")).to_be_visible()
     assert len(library_reads) == saved_reads
     assert len(sync_requests) == before_cellular
     button("Volver").click()
+    page.wait_for_function("window.diagnosticsVisible === false")
     with page.expect_response(
         lambda r: r.request.method == "GET" and "C" * 22 + "/items" in r.url and "offset=4" in r.url
     ):
@@ -507,8 +514,12 @@ def check(browser, api, apk):
     navigate("Sincronización")
     assert page.evaluate("window.dqueueBack()")
     expect(button("Ver Spotify")).to_be_visible()
+    navigate("Sincronización")
     with page.expect_response(lambda r: "/v1/me/playlists?" in r.url and r.request.method == "GET"):
-        navigate("Actualizar biblioteca")
+        button("Actualizar biblioteca").click()
+    expect(page.get_by_text("Biblioteca revisada · 5 únicas", exact=False)).to_be_visible(
+        timeout=30000
+    )
     expect(button("Abrir menú")).to_be_enabled()
     navigate("Medir cobertura")
     expect(page.get_by_text("Última medición guardada", exact=False)).to_be_visible()
@@ -569,6 +580,9 @@ def check(browser, api, apk):
     ):
         button("Activar propuestas").click()
     expect(button("Desactivar propuestas")).to_be_enabled()
+    assert not page.evaluate("window.diagnosticsVisible")
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "profile13.png")
     button("Volver").click()
     button("Ver Spotify").click()
     button("Viaje").click()
@@ -615,6 +629,13 @@ def check(browser, api, apk):
     folder = Path(os.environ["DQUEUE_DB"]).parent
     profile = "shared"
     expect(page.get_by_text("Catálogo común", exact=True)).to_be_visible()
+    expect(page.get_by_text("Recibidas para revisión · 1 / Por enviar · 0")).to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith("/research") and r.request.method == "POST"):
+        button("Actualizar catálogo").click()
+    expect(page.get_by_text("Última consulta ·", exact=False)).to_be_visible()
+    expect(page.get_by_text("Catálogo al día · revisión 0")).to_be_visible(timeout=30000)
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "sync13.png")
     assert len(list(folder.glob("spotify-*.sqlite3"))) == 1
     assert any(
         t["complete"]
@@ -830,7 +851,7 @@ def check(browser, api, apk):
     button("Más calma").click()
     button("Biblioteca").click()
     navigate("Sincronización")
-    expect(page.get_by_text("1 eventos pendientes")).to_be_visible()
+    expect(page.get_by_text("1 evento pendiente")).to_be_visible()
     page.context.set_offline(False)
     expect(page.get_by_text("0 eventos pendientes")).to_be_visible()
     assert len(calls) == 3 and calls[-1][0]["kind"] == "direction"
