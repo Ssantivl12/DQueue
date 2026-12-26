@@ -204,6 +204,25 @@ export function neighbors(s:Session, t:Track) {
       .map(b => ({id:b.id,distance:edge(t,b)})).sort((a,b) => a.distance-b.distance).slice(0,5)};
 }
 
+// Rank ties by the selected recording and candidate, independently of the order
+// in which Spotify paginated the library. A shuffle gets its own per-pass seed.
+function rank(seed:string,track:Track) {
+  let value=0;
+  for (const c of seed+'|'+track.spotify_uri) value=(Math.imul(value,31)+c.charCodeAt(0))|0;
+  value=Math.imul(value^(value>>>16),0x45d9f3b);
+  return (value^(value>>>16))>>>0;
+}
+
+function credits(t:Track) {
+  return t.artist.toLowerCase().split(', ').filter(a=>a && a!=='desconocido');
+}
+
+export function replan(s:Session,tracks=s.tracks) {
+  const next={...s,tracks};
+  if (s.current_id || s.manual_queue.length) fill(next);
+  return next;
+}
+
 function fill(s:Session, reset=true) {
   if (reset) s.upcoming = [];
   const exclude = new Set([...s.manual_queue,...s.upcoming,s.current_id,...s.history.map(e=>e.id)]);
@@ -215,12 +234,24 @@ function fill(s:Session, reset=true) {
   s.direction_supported = sign ? [...remaining,...s.upcoming.map(i=>s.tracks[i-1])]
     .some(t => sign * (energy(t) ?? 0) > 0) : null;
   const local = !s.tracks[0].spotify_uri;
+  const seed=s.shuffle || anchor?.spotify_uri;
+  const web=!!s.web && !local;
+  const ranks=web && seed ? s.tracks.map(t=>rank(seed,t)) : undefined;
+  const artists=web && anchor && !s.shuffle ? s.tracks.map(credits) : undefined;
+  const shares=(a:Track,b:Track)=>artists?.[a.id-1].some(name=>artists[b.id-1].includes(name));
   const tied = !s.tracks.some(t=>mask(t) || t.label || t.ambiences?.length);
   const offset = tied ? (rejected ? rejected.id+Math.floor(remaining.length/2)
     : (anchor?.id ?? 0) + s.pass_number-1) : 0;
   const score = (t:Track) => {
+    if (web && s.shuffle) return 0;
     let cost = last ? edge(last,t) : 0;
     if (anchor && last && last !== anchor) cost = 0.75*cost+0.25*edge(anchor,t);
+    if (web && anchor && last) {
+      // Fall back to shared performers when the anchor has no comparable measurements.
+      if (!(mask(anchor)&mask(t)) && shares(anchor,t)) cost-=0.15;
+      if (last!==anchor && shares(last,t)) cost+=0.16;
+      if (t.spotify_uri===last.spotify_uri) cost+=1;
+    }
     if (rejected) cost += 0.2*(1-edge(rejected,t));
     if (local && last) {
       if (last.artist === t.artist) cost += 0.04;
@@ -229,7 +260,7 @@ function fill(s:Session, reset=true) {
     }
     return cost - 0.25*Math.max(0,sign*(energy(t) ?? 0));
   };
-  const tie = (t:Track) => (t.id-1-offset%s.tracks.length+s.tracks.length)%s.tracks.length;
+  const tie = (t:Track) => ranks?.[t.id-1] ?? (t.id-1-offset%s.tracks.length+s.tracks.length)%s.tracks.length;
   while (remaining.length && s.upcoming.length<8) {
     let best=0, low=Infinity;
     remaining.forEach((t,i) => {
@@ -252,14 +283,21 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
   }
   if (kind === 'restart') {
     return {...s, pass_number:s.pass_number+1, current_id:null, history:[], anchor:undefined,
+      ...(s.shuffle && {shuffle:uid()}),
       manual_queue:[], upcoming:[], direction:'seguir', skips:0,rejected:undefined,automatic:0};
   }
-  if (kind === 'previous' && s.current_id && s.history.length) {
+  if (kind==='shuffle' && s.web) {
+    s.shuffle=s.shuffle ? undefined : uid();
+    s.direction='seguir';
+  } else if (kind==='unqueue' && s.web) {
+    s.manual_queue=s.manual_queue.filter(i=>i!==id);
+  } else if (kind === 'previous' && s.current_id && s.history.length) {
     s.manual_queue.unshift(s.current_id);
     s.current_id=s.history.pop()!.id;
     s.anchor=s.current_id;
     s.skips=0; s.rejected=undefined;
   } else if (kind === 'play' || kind === 'queue') {
+    if (s.web && kind==='play' && id) s.history=s.history.filter(h=>h.id!==id);
     if (id && (!s.tracks[id-1] || s.current_id === id || s.history.some(h=>h.id===id)))
       throw new Error('Esta pista ya pasó.');
     if (kind === 'queue') {
@@ -282,6 +320,7 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
     advance(); fill(s,false);
     return s;
   } else if (kind === 'direction') {
+    if (s.web) s.shuffle=undefined;
     s.direction = String(data.direction);
     s.rejected = undefined;
     s.skips = 0;

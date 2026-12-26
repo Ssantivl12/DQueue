@@ -10,6 +10,9 @@ type Player = {
   getCurrentState():Promise<State|null>;
   pause():Promise<void>;
   resume():Promise<void>;
+  seek(position:number):Promise<void>;
+  setVolume(value:number):Promise<void>;
+  getVolume():Promise<number>;
   addListener(event:'ready',listener:(event:{device_id:string})=>void):void;
   addListener(event:'player_state_changed',listener:(state:State|null)=>void):void;
   addListener(event:string,listener:()=>void):void;
@@ -48,12 +51,16 @@ function loadSDK() {
 const reconnect='No se pudo conectar el reproductor de esta pestaña. Vuelve a pulsar reproducir.';
 const authorize='Desconecta y vuelve a conectar Spotify para autorizar la reproducción en DQueue.';
 const autoplay='El navegador bloqueó el audio. Permite el sonido en esta pestaña y pulsa reproducir.';
+export type Clock={uri:string;position:number;duration:number;paused:boolean;at:number};
 
 export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:string)=>Promise<void>,
-  playing:(value:boolean)=>void,finished:()=>void,error:(message:string)=>void) {
+  playing:(value:boolean)=>void,finished:()=>void,error:(message:string)=>void,
+  progress:(clock?:Clock)=>void,volumeChanged:(level:number)=>void) {
   let player:Player|undefined, ready:Promise<string>|undefined, closed=false;
   let rejectReady:((reason:Error)=>void)|undefined;
   let expected='', last:{position:number;time:number}|undefined;
+  let confirmed=false, ownPlayback=false;
+  let volume:number|undefined;
 
   function reset(reason:string) {
     rejectReady?.(new Error(reason));
@@ -61,17 +68,37 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
     const old=player;
     player=undefined;
     expected='';
+    confirmed=ownPlayback=false;
+    progress();
     last=undefined;
     old?.disconnect();
     playing(false);
   }
 
   function changed(state:State|null) {
-    if (!expected) return;
-    if (!state || state.track_window.current_track?.uri!==expected) {
-      if (last) {last=undefined;playing(false);}
+    if (!state) {
+      last=undefined;
+      confirmed=ownPlayback=false;
+      playing(false);
+      progress();
       return;
     }
+    if (state.track_window.current_track?.uri!==expected || !expected) {
+      // Only a local SDK event can signal Spotify advancing outside our selection.
+      // Never use its next_tracks as candidates or control another Connect device.
+      if (!state.paused && ownPlayback && (confirmed || !expected)) {
+        const advance=!!last;
+        last=undefined;
+        expected='';
+        ownPlayback=confirmed=false;
+        playing(false);
+        progress();
+        void player?.pause().catch(()=>error(reconnect)).finally(()=>{if (advance && !closed && !expected) finished();});
+      }
+      return;
+    }
+    confirmed=ownPlayback=true;
+    progress({uri:expected,position:state.position,duration:state.duration,paused:state.paused,at:performance.now()});
     if (!state.paused) {
       last={position:state.position,time:performance.now()};
       playing(true);
@@ -84,7 +111,7 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       (state.position===0 && (state.track_window.previous_tracks?.at(-1)?.uri===expected ||
         last.position+performance.now()-last.time>=state.duration-1000)));
     last=undefined;
-    if (end) {expected='';finished();}
+    if (end) {expected='';confirmed=false;finished();}
   }
 
   function connect() {
@@ -107,6 +134,10 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
         if (!device_id) return fail(reconnect);
         clearTimeout(timeout);
         rejectReady=undefined;
+        if (volume!==undefined) void instance.setVolume(volume).catch(()=>{});
+        else void instance.getVolume().then(v=>{
+          if (instance===player && volume===undefined) volumeChanged(v);
+        }).catch(()=>{});
         resolve(device_id);
       });
       instance.addListener('not_ready',()=>fail(reconnect));
@@ -139,6 +170,9 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       const target=player;
       if (!target) throw new Error(reconnect);
       expected=uri;
+      confirmed=false;
+      progress();
+      playing(false);
       last=undefined;
       try {await start(uri,device);}
       catch (reason) {
@@ -150,6 +184,22 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
     async pause() {
       last=undefined;
       if (expected) await player?.pause();
+    },
+    async seek(uri:string,ms:number) {
+      const target=player;
+      if (!target || !confirmed || expected!==uri) return;
+      const wasPlaying=!!last;
+      if (wasPlaying) last={position:ms,time:performance.now()};
+      await target.seek(ms);
+      if (target===player && expected===uri) {
+        const state=await target.getCurrentState();
+        if (target===player && expected===uri && state?.track_window.current_track.uri===uri) changed(state);
+      }
+    },
+    async volume(level:number) {
+      if (!player) throw new Error(reconnect);
+      await player.setVolume(level);
+      volume=level;
     },
     async toggle(uri:string) {
       const target=player;

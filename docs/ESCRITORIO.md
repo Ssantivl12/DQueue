@@ -28,6 +28,29 @@ prioridad a las canciones añadidas por ti. Puede haber una breve pausa
 entre pistas mientras Spotify inicia la siguiente. La barra espaciadora
 reproduce o pausa cuando el foco está fuera de un campo o botón.
 
+### Controles y cola
+
+La barra inferior muestra el tiempo transcurrido y la duración. Arrastra el
+indicador o pulsa un punto de la barra para ir a ese momento. Con la barra
+enfocada, las flechas mueven cinco segundos. El altavoz silencia y recupera
+el volumen anterior. Los controles se mantienen al volver a la biblioteca.
+
+Al pulsar una pista, DQueue la usa como referencia para ordenar las siguientes.
+Si faltan datos musicales comparables, favorece las colaboraciones que
+comparten intérpretes. Para los empates usa los identificadores de la canción
+elegida y de cada candidata. Ese desempate por sí solo no indica afinidad
+musical. La llegada de más canciones o datos del catálogo actualiza la parte
+automática sin reiniciar el audio. La cola de Spotify no interviene en la selección.
+
+- Pulsa una canción de **A continuación** para reproducirla ahora. Usa **×**
+  para quitar una prioridad manual. La canción sigue en la playlist.
+- **Aleatorio** mezcla la parte automática. Desactívalo o elige una dirección
+  para volver al orden calculado. Se respetan las prioridades manuales.
+- **Repetir** alterna entre repetir la lista, repetir la canción y desactivar
+  la repetición. Estos modos se controlan en la pestaña.
+- **Anterior** vuelve a la pista anterior o al inicio si aún no hay historial.
+  **Siguiente** avanza en el orden que muestra DQueue.
+
 Al actualizar desde la versión anterior, vuelve a conectar tu cuenta para
 autorizar los [permisos del reproductor](https://developer.spotify.com/documentation/web-playback-sdk/howtos/web-app-player).
 Si el navegador bloquea el sonido, permite el audio y el contenido protegido

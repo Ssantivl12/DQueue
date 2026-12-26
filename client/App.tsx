@@ -16,7 +16,8 @@ import {measureLibrary, watchLibrary, updateLibrary, openMusic, warmSaved, recen
 import {feelings,type Choice as FeelingChoice,type Dimensions,type Profile} from './emotion';
 import * as engine from './phoneQueue';
 import {SignIn,WebLibrary} from './webLibrary';
-import {webPlayer} from './webPlayer';
+import {webPlayer,type Clock} from './webPlayer';
+import {WebTransport,type Repeat} from './webTransport';
 
 export type Track = {
   art?:string;album?:string;
@@ -29,6 +30,7 @@ export type Track = {
 };
 export type Playlist = { title: string; tracks: Omit<Track, 'id'>[]; unavailable?: number };
 export type Session = {
+  web?:boolean;shuffle?:string;
   queueKey?:shared.QueueKey;
   anchor?:number; rejected?:number; skips?:number; automatic?:number; reviews?:PassReview[];
   votes?: Record<string,{sum:number;count:number}>;
@@ -445,6 +447,9 @@ export default function App() {
   const refreshed=useRef(false);
   const [selection,setSelection]=useState<Choice>();
   const [tabPlaying,setWebPlaying]=useState(false);
+  const [clock,setClock]=useState<Clock>();
+  const [volume,setVolume]=useState(1);
+  const [repeat,setRepeat]=useState<Repeat>('off');
   const tab=useRef<ReturnType<typeof webPlayer>|undefined>(undefined);
   const webQueue=useRef<Session|undefined>(undefined);
   const [ended,setEnded]=useState<Session>();
@@ -455,7 +460,8 @@ export default function App() {
     const localToken=async()=> (await request<{access_token:string}>('/api/spotify/player-token',{})).access_token;
     const localPlay=async(uri:string,device_id:string)=>request<void>('/api/spotify/play',{uris:[uri],device_id});
     const instance=webPlayer(hosted ? mobile.webPlayerToken : localToken,
-      hosted ? mobile.playInBrowser : localPlay,setWebPlaying,()=>setEnded(webQueue.current),setMessage);
+      hosted ? mobile.playInBrowser : localPlay,setWebPlaying,()=>setEnded(webQueue.current),setMessage,
+      setClock,setVolume);
     tab.current=instance;
     return ()=>{instance.close();tab.current=undefined;webQueue.current=undefined;};
   },[connection?.connected]);
@@ -512,6 +518,7 @@ export default function App() {
       ? await phone.catalog().catch(()=>undefined) : undefined;
     const next = await engine.create(playlist,updates,
       gaps=>phone.queueResearch(gaps).catch(()=>setResearch('No se pudieron guardar los pendientes.')));
+    if (!inApk) next.web=true;
     if (list && account) await shared.identify(next,account.owner,list);
     if (signal?.aborted) throw new Error('Lectura cancelada.');
     if (restore) {
@@ -629,7 +636,9 @@ export default function App() {
     let current=true;
     const id=session.id;
     Promise.all([phone.catalog(),session.tracks.some(t=>t.spotify_uri) ? engine.index() : Promise.resolve(new Uint8Array())]).then(([updates,bytes])=>{
-      if (current) setSession(s=>s?.id===id ? engine.refreshTracks(s,bytes,updates) : s);
+      if (!current) return;
+      if (hosted) setEnriched(engine.refreshTracks(session,bytes,updates));
+      else setSession(s=>s?.id===id ? engine.refreshTracks(s,bytes,updates) : s);
     }).catch(()=>{if(current) setResearch('Actualización pendiente al reabrir la lista.');});
     return ()=>{current=false;};
   },[catalogVersion,session?.id,account]);
@@ -947,31 +956,37 @@ export default function App() {
     void run(async()=>{
       const stats=await phone.rememberFeeling(key,choice);
       if (mobile.identity()?.owner!==account.owner) return;
-      setSession(old=>old?.id===id ? engine.respond(old,key,stats) : old);
+      if (hosted) {
+        const next=engine.respond(session,key,stats);
+        persist(next);
+        link.current?.publish(next);
+      } else setSession(old=>old?.id===id ? engine.respond(old,key,stats) : old);
     });
   }
 
-  async function act(kind: string, data: Record<string, unknown> = {}, playNext = false) {
-    if (!session) return;
+  async function act(kind: string, data: Record<string, unknown> = {}, playNext = false, source=session) {
+    if (!source) return;
     if (playNext) tab.current?.activate();
     await run(async () => {
       if (selectedSpotify) await link.current?.claim();
-      const next = engine.apply(session,kind,data);
-      if (kind==='restart' && webQueue.current?.id===session.id) {
+      let next = engine.apply(source,kind,data);
+      if (kind==='restart' && playNext) next=engine.apply(next,'play',{id:source.history[0]?.id ?? source.current_id});
+      if (kind==='restart' && !playNext && webQueue.current?.id===source.id) {
         await tab.current?.pause();
         webQueue.current=undefined;
       }
       if (!selectedSpotify) await phone.save(next,kind==='previous'?'play':kind,
         kind==='previous'?next.current_id ?? undefined:Number(data.id) || undefined);
       if (!inApk && playNext && next.current_id) await playSelection(next.tracks[next.current_id-1], next,true);
-      persist(next);
+      if (webQueue.current?.id===next.id) webQueue.current=next;
+      if (source.id===session?.id) persist(next);
       if (selectedSpotify) link.current?.publish(next);
       if (kind === 'direction' && next.direction_supported === false) {
         setNotice('No quedan pistas automáticas con datos que indiquen esa intensidad.');
-      } else if (kind === 'direction' || kind === 'restart' || kind === 'play') setNotice('');
+      } else if (kind === 'direction' || kind === 'restart' || kind === 'play' || kind==='shuffle') setNotice('');
       if (kind === 'label') setNotice('Intensidad actualizada para la cola automática.');
       if (kind === 'ambience') setNotice('Ambientes actualizados para la cola automática.');
-      if (next.current_id !== session.current_id || kind === 'restart') {
+      if (next.current_id !== source.current_id || kind === 'restart') {
         setShowGraph(false);
         playingTrack.current = null;
         player.pause();
@@ -1001,19 +1016,23 @@ export default function App() {
     });
   }, [status.isLoaded, status.currentTime, current?.id]);
 
+  function toggleWeb(source:Session) {
+    const track=source.current_id && source.tracks[source.current_id-1];
+    if (!track || !track.spotify_uri) return;
+    tab.current?.activate();
+    void run(async()=>{
+      await link.current?.claim();
+      if (webQueue.current?.id===source.id && await tab.current?.toggle(track.spotify_uri!)) return;
+      await playSelection(track,source,true);
+    });
+  }
+
   function play() {
     if (complete) {
-      void act('restart');
+      void act('restart',{},!inApk);
     } else if (current?.spotify_uri && session) {
       if (inApk) void run(() => playSelection(current, session));
-      else {
-        tab.current?.activate();
-        void run(async()=>{
-          await link.current?.claim();
-          if (webQueue.current?.id===session.id && await tab.current?.toggle(current.spotify_uri!)) return;
-          await playSelection(current,session,true);
-        });
-      }
+      else toggleWeb(session);
     } else if (current?.audio_url) {
       if (status.playing) {
         player.pause();
@@ -1038,22 +1057,29 @@ export default function App() {
         active.current_id!==ended.current_id || !connection?.connected) return;
     void run(async()=>{
       await link.current?.claim();
-      const next=engine.apply(active,'finish',{id:active.current_id});
+      if (repeat==='one') {
+        await playSelection(active.tracks[active.current_id!-1],active,true);
+        return;
+      }
+      let next=engine.apply(active,'finish',{id:active.current_id});
+      if (!next.current_id && repeat==='all') {
+        next=engine.apply(engine.apply(next,'restart',{}),'play',{id:next.history[0].id});
+      }
       if (next.current_id) await playSelection(next.tracks[next.current_id-1],next,true);
       else webQueue.current=undefined;
       if (session?.id===active.id) persist(next);
       link.current?.publish(next);
     });
-  },[ended,busy,blocked,incoming,session,connection]);
+  },[ended,busy,blocked,incoming,session,connection,repeat]);
 
   useEffect(()=>{
-    if (inApk || !session || panel || busy || showGraph) return;
+    if (inApk || !session || busy || showGraph) return;
     function shortcut(event:KeyboardEvent) {
       if (event.code!=='Space' || event.altKey || event.ctrlKey || event.metaKey ||
         event.defaultPrevented || (event.target instanceof Element &&
-        event.target.closest('input,textarea,[role=button],[contenteditable=true]'))) return;
+        event.target.closest('input,textarea,button,[role=button],[contenteditable=true]'))) return;
       event.preventDefault();
-      if (!event.repeat) play();
+      if (!event.repeat) webQueue.current?.current_id ? toggleWeb(webQueue.current) : play();
     }
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
@@ -1134,9 +1160,14 @@ export default function App() {
     if (!enriched || busy) return;
     setEnriched(undefined);
     if (!session || session.id!==enriched.id) return;
-    const ready={...session,tracks:enriched.tracks,queueKey:enriched.queueKey};
+    if (enriched.tracks.length<session.tracks.length ||
+        session.tracks.some((t,i)=>t.spotify_uri!==enriched.tracks[i]?.spotify_uri)) return;
+    const updated={...session,queueKey:enriched.queueKey,tracks:enriched.tracks};
+    const ready=blocked || (session.current_id && webQueue.current?.id!==session.id)
+      ? updated : engine.replan(updated);
     persist(ready);
-    if (ready.revision && !session.queueKey) link.current?.publish(ready);
+    if (ready.revision && !blocked && (!session.queueKey ||
+        ready.upcoming.join()!==session.upcoming.join())) link.current?.publish(ready);
   },[busy,enriched]);
 
   async function openWebMusic(choice:Choice|undefined,quick:boolean,ctl:AbortController,restore?:shared.Snapshot) {
@@ -1169,11 +1200,12 @@ export default function App() {
         tracks:initial.tracks.map((t,i)=>({...t,id:i+1})),manual_queue:[],upcoming:[],direction:'seguir',history:[]};
       if (!partial) await shared.identify(next,owner,list);
     }
+    next.web=true;
     if (restore && next.queueKey?.order!==restore.order) {
       const reload=await openMusic(choice,setOpening,ctl.signal,'spotify');
       next=await prepared(reload);
       setOmitted(reload.omitted);
-      displaySession(shared.restore(next,restore),reload.unavailable);
+      displaySession(shared.restore({...next,web:true},restore),reload.unavailable);
       setSelection(choice ?? favorites);
       webQueue.current=undefined;
       return;
@@ -1304,11 +1336,17 @@ export default function App() {
     {queue.length > 0 ? <Text style={s.queueHeading}>A continuación</Text>
       : wide && !current && !complete ? null : <Text style={s.empty}>{complete ? 'Terminaste esta pasada.' : current ? 'Última pista de la pasada.' : 'Elige una canción para ver qué sigue.'}</Text>}
     {queue.map((item, index) => <View key={item.id} style={s.queueRow}>
+      <Pressable style={{flex:1,flexDirection:'row',gap:10,alignItems:'center'}}
+        accessibilityRole={inApk?undefined:'button'} accessibilityLabel={inApk?undefined:'Escuchar ahora '+item.title}
+        disabled={inApk || busy} onPress={()=>void act('play',{id:item.id},true)}>
       {wide ? artwork(item,36) : <Text style={s.index}>{String(index + 1).padStart(2,'0')}</Text>}
       <View style={s.flex}>
         <Text style={s.trackTitle} numberOfLines={1}>{item.title}</Text>
         <Text style={s.secondary} numberOfLines={1}>{session?.manual_queue.includes(item.id) ? 'Añadida por ti' : item.artist}</Text>
       </View>
+      </Pressable>
+      {!inApk && session?.manual_queue.includes(item.id) && button('Quitar prioridad a '+item.title,
+        ()=>void act('unqueue',{id:item.id}),{icon:'x',iconOnly:true,disabled:busy})}
     </View>)}
   </View>;
 
@@ -1578,6 +1616,29 @@ export default function App() {
     }),{icon:'smartphone',disabled:busy,primary:true})}
   </View>;
 
+  const transport=webQueue.current ?? session;
+  const song=transport?.current_id ? transport.tracks[transport.current_id-1] : undefined;
+  const hasNext=!!(transport?.manual_queue.length || transport?.upcoming.length);
+  function seek(ms:number) {
+    if (!song?.spotify_uri || blocked || busy) return;
+    void run(async()=>{
+      await link.current?.claim();
+      await tab.current?.seek(song.spotify_uri!,Math.round(ms));
+    });
+  }
+  function previous() {
+    if (!transport?.history.length) seek(0);
+    else void act('previous',{},true,transport);
+  }
+  function forward() {
+    if (!song) return;
+    if (hasNext) void act('skip',{id:song.id},true,transport);
+    else if (repeat==='all') void act('restart',{},true,transport);
+  }
+  function toggleTransport() {
+    if (song && transport) toggleWeb(transport);
+    else play();
+  }
   return <SafeAreaView style={s.safe}>
     <StatusBar style="light" />
     {!inApk && <style>{`
@@ -1712,8 +1773,8 @@ export default function App() {
             const queued = session?.manual_queue.includes(item.id);
             return <View style={[s.row,wide && {borderBottomWidth:0,minHeight:60}, active && s.rowActive]}>
               <Pressable accessibilityRole="button" accessibilityLabel={`Reproducir ${item.title}`}
-                accessibilityState={{disabled:busy || done, selected:active}} disabled={busy || done}
-                style={({pressed}) => [s.trackAction, pressed && !done && s.hover]}
+                accessibilityState={{disabled:busy || (inApk && done), selected:active}} disabled={busy || (inApk && done)}
+                style={({pressed}) => [s.trackAction, pressed && (!inApk || !done) && s.hover]}
                 onPress={() => active ? play() : void act('play', {id:item.id}, true)}>
                 <View style={s.trackIndex}>{active ? <Feather name="activity" size={16} color={accent} />
                   : <Text style={s.index}>{String(item.id).padStart(2,'0')}</Text>}</View>
@@ -1741,40 +1802,47 @@ export default function App() {
       {wide && !panel && !loading && <FlatList data={[]} renderItem={() => null} style={s.sidebar}
         ListHeaderComponent={queuePanel} />}
     </View>
-    {session && !panel && <View style={s.footer}>
-      <View style={[s.footerMain, compact && s.footerCompact]}>
+    {session && (!panel || (!inApk && !!song)) && <View style={s.footer}>
+      {!inApk && transport ? <WebTransport
+        title={song?.title ?? (complete?'Playlist recorrida':session.title)}
+        artist={song?.artist ?? (complete?'':'Elige una canción')}
+        cover={song ? artwork(song,compact?36:50) : thumbnail(compact?36:50)}
+        playing={tabPlaying && !!song} current={!!song} complete={complete} busy={busy} blocked={blocked}
+        canNext={!!song && (hasNext || repeat==='all')} clock={clock?.uri===song?.spotify_uri ? clock : undefined}
+        duration={(song?.seconds ?? 0)*1000} level={volume} shuffle={!!transport.shuffle} repeat={repeat}
+        seek={seek} play={toggleTransport} previous={previous} next={forward}
+        mix={()=>void act('shuffle',{},false,transport)}
+        loop={()=>setRepeat(r=>r==='off'?'all':r==='all'?'one':'off')}
+        volume={level=>{
+          setVolume(level);
+          void tab.current?.volume(level).catch(()=>{setVolume(volume);setMessage('No se pudo cambiar el volumen de esta pestaña.');});
+        }}/> : <View style={[s.footerMain, compact && s.footerCompact]}>
         {current && !compact ? thumbnail(48) : wide ? thumbnail(48) : null}
         <View style={s.footerText}>
           <Text style={s.trackTitle} numberOfLines={1}>{current?.title ?? (complete ? 'Playlist recorrida' : wide ? session.title : 'Sin pista activa')}</Text>
           <Text style={s.secondary} numberOfLines={1}>{current?.artist ?? (wide?'Elige una canción':'')}</Text>
         </View>
         <View style={s.transport}>
-          {!inApk && playerButton('Anterior en DQueue',()=>void act('previous',{},true),
-            {icon:'skip-back',iconOnly:true,disabled:busy || !current || !session.history.length})}
-          {!inApk && current ? playerButton(webPlaying?'Pausar Spotify':'Reanudar Spotify',play,
-            {icon:webPlaying?'pause':'play',primary:true,disabled:busy,iconOnly:true}) : current?.spotify_uri ? (connection?.connected ?
+          {current?.spotify_uri ? (connection?.connected ?
             playerButton('Reproducir en Spotify', play, {icon:'play',primary:true,disabled:busy,iconOnly:inApk}) :
             playerButton('Abrir en Spotify', () => void Linking.openURL(`https://open.spotify.com/track/${current.spotify_uri!.slice(14)}`), {icon:'external-link'}))
             : playerButton(complete ? 'Otra pasada' : playing ? 'Pausar' : 'Reproducir', play,
               {icon:complete ? 'repeat' : status.playing ? 'pause' : 'play',iconOnly:true,primary:true,
                disabled:loading || busy || !session || Boolean(current && !current.audio_url)})}
-          {!inApk && current && !queue.length
-            ? playerButton('Otra pasada',()=>void act('restart'),{icon:'repeat',disabled:busy,iconOnly:true})
-            : playerButton(current?.spotify_uri ? 'Siguiente en DQueue' : 'Siguiente',
+          {playerButton(current?.spotify_uri ? 'Siguiente en DQueue' : 'Siguiente',
             () => current && void act('skip', {id:current.id}, true), {icon:'skip-forward',iconOnly:true,disabled:busy || !current})}
         </View>
-        {wide && <View style={{flex:1,alignItems:'flex-end'}}><Text style={s.secondary}>{blocked?'Control en otro dispositivo':'DQueue Web · Spotify'}</Text></View>}
         {current?.audio_url && <View style={[s.timeline, compact && s.timelineCompact]}>
           <Text style={s.timestamp}>{time(status.currentTime)}</Text>
           <View style={s.progressTrack}><View style={[s.progress, {width:`${progress}%`}]} /></View>
           <Text style={s.timestamp}>{time(duration)}</Text>
         </View>}
-      </View>
-      {current && <View style={[s.footerOptions,wide && {justifyContent:'center'}]}>
+      </View>}
+      {current && !panel && <View style={[s.footerOptions,!inApk && {justifyContent:'center'}]}>
         {!inApk && !compact && <Text style={s.deviceLabel}>Dirección</Text>}
         {[['seguir','Seguir'], ['calma','Más calma'], ['energia','Más energía']].map(([id,label]) =>
           <View key={id}>{playerButton(label, () => void act('direction', {direction:id}),
-            {active:session?.direction===id, disabled:busy})}</View>)}
+            {active:!session?.shuffle && session?.direction===id, disabled:busy})}</View>)}
         {playerButton('Similares', () => setShowGraph(true), {icon:'share-2',disabled:busy})}
         {!selectedSpotify && playerButton('Valorar', () => setShowFeedback(!showFeedback),
           {active:showFeedback,icon:'message-circle',disabled:busy})}
