@@ -1,3 +1,5 @@
+import hashlib
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -121,6 +123,65 @@ def test_no_public_writes_or_metadata(service):
         assert client.post(URL, headers=headers, json={**data, **bad}).status_code == 422
     assert client.post("/api/mobile/logout", headers=headers).status_code == 204
     assert client.post(URL, headers=headers, json=data).status_code == 401
+
+
+def test_proposals_are_private_to_review_and_cannot_publish(service, tmp_path):
+    client, login = service
+    profile, alice = login("alice")
+    _, bob = login("bob")
+    code = "USUAN2100030"
+    key = hashlib.sha256(f"recordings-v1|{code}".encode()).hexdigest()
+    proposal = {"isrc": code, "duration_ms": 203400}
+    gap = {**GAP, "key": key, "proposal": proposal}
+    payload = {"after": 0, "pool": "recordings-v1", "gaps": [gap]}
+    for mistake in (
+        {"key": KEY},
+        {"coded": False},
+        {"proposal": {**proposal, "duration_ms": 0}},
+        {"proposal": {**proposal, "owner": profile}},
+        {"proposal": {**proposal, "title": "leak"}},
+    ):
+        assert (
+            client.post(
+                URL, headers=alice, json={**payload, "gaps": [{**gap, **mistake}]}
+            ).status_code
+            == 422
+        )
+    assert client.post(URL, headers=alice, json={**payload, "pool": None}).status_code == 422
+    for headers in [alice, bob, alice]:
+        assert client.post(URL, headers=headers, json=payload).json() == {
+            "accepted": 1,
+            "changes": [],
+            "more": False,
+        }
+    with pytest.raises(ValueError):
+        operate(tmp_path, profile, "proposals", {})
+
+    def proposals():
+        return operate(tmp_path, "shared", "proposals", {})
+
+    assert proposals() == [{**proposal, "ref": key[:12], "status": "pending", "source": None}]
+    assert code not in str(operate(tmp_path, "shared", "pending", {}))
+    decision = {
+        "ref": key[:12],
+        "duration_ms": 203400,
+        "decision": "accepted",
+        "source": "https://example.org/evidence",
+    }
+    assert operate(tmp_path, "shared", "decide", decision) == {
+        "status": "accepted",
+        "published": False,
+    }
+    with pytest.raises(ValueError):
+        operate(tmp_path, "shared", "decide", decision)
+    other = {**gap, "proposal": {**proposal, "duration_ms": 204000}}
+    assert (
+        client.post(URL, headers=bob, json={**payload, "gaps": [gap, other]}).json()["changes"]
+        == []
+    )
+    assert [r["status"] for r in proposals()] == ["accepted", "pending"]
+    assert operate(tmp_path, "shared", "history", {"ref": key[:12]}) == []
+    assert not list(tmp_path.glob("spotify-*.sqlite3"))
 
 
 def test_common_pool_no_profile_required(service, tmp_path):

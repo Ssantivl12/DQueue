@@ -1,5 +1,6 @@
 """Shared recording catalog and isolated legacy corrections. Only the local SSH operator can publish."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 POOL = "recordings-v1"
@@ -22,10 +23,16 @@ class Strict(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
 
+class Proposal(Strict):
+    isrc: str = Field(pattern=r"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")
+    duration_ms: int = Field(gt=0, le=86400000)
+
+
 class Gap(Strict):
     key: Fingerprint
     coded: bool
     missing: int = Field(ge=1, le=15)
+    proposal: Proposal | None = None
 
 
 class Exchange(Strict):
@@ -33,6 +40,22 @@ class Exchange(Strict):
     pool: Literal["recordings-v1"] | None = None
     after: int = Field(ge=0, le=2**53 - 1)
     gaps: list[Gap] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_proposals(self):
+        for gap in self.gaps:
+            if gap.proposal:
+                expected = hashlib.sha256(f"{POOL}|{gap.proposal.isrc}".encode()).hexdigest()
+                if self.pool != POOL or not gap.coded or expected != gap.key:
+                    raise ValueError("Propuesta incompatible con la grabación")
+        return self
+
+
+class Decision(Strict):
+    ref: str = Field(pattern=r"^[a-f0-9]{12}$")
+    duration_ms: int = Field(gt=0, le=86400000)
+    decision: Literal["accepted", "rejected"]
+    source: str = Field(pattern=r"^https://\S+$", max_length=500)
 
 
 class Values(Strict):
@@ -98,6 +121,13 @@ def pool_path(directory: Path):
     return path
 
 
+def _proposals(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS identity_proposals (
+        key TEXT NOT NULL, isrc TEXT NOT NULL, duration_ms INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', source TEXT,
+        PRIMARY KEY(key,duration_ms))""")
+
+
 def attach(router: APIRouter, authenticate):
     @router.post("/api/mobile/research")
     def exchange(body: Exchange, target: Annotated[Path, Depends(authenticate)]) -> dict:
@@ -117,6 +147,24 @@ def attach(router: APIRouter, authenticate):
                 WHERE research.coded=excluded.coded AND (research.missing | excluded.missing)!=research.missing""",
                 [(key, coded, mask) for (key, coded), mask in masks.items()],
             )
+            proposals = {
+                (g.key, g.proposal.isrc, g.proposal.duration_ms) for g in body.gaps if g.proposal
+            }
+            if proposals:
+                _proposals(db)
+                db.executemany(
+                    """INSERT OR IGNORE INTO identity_proposals(key,isrc,duration_ms)
+                    SELECT key,?,? FROM research WHERE key=? AND coded=1""",
+                    [(code, duration, key) for key, code, duration in proposals],
+                )
+                if any(
+                    not db.execute(
+                        "SELECT 1 FROM identity_proposals WHERE key=? AND duration_ms=?",
+                        (key, duration),
+                    ).fetchone()
+                    for key, _, duration in proposals
+                ):
+                    raise HTTPException(409, "La grabación no admite propuestas")
             rows = db.execute(
                 "SELECT revision,key,patch FROM research WHERE revision>? ORDER BY revision LIMIT 501",
                 (body.after,),
@@ -210,6 +258,8 @@ def pending(db):
 
 
 def operate(directory: Path, profile: str, command: str, body: dict):
+    if command in {"proposals", "decide"} and profile != "shared":
+        raise ValueError("Solo se permite el catálogo común")
     if profile == "shared":
         path = pool_path(directory)
         if command == "save" and body.get("method") == "personal":
@@ -225,6 +275,31 @@ def operate(directory: Path, profile: str, command: str, body: dict):
             raise ValueError("Base inválida")
     with closing(sqlite3.connect(path)) as db, db:
         _schema(db)
+        if command in {"proposals", "decide"}:
+            _proposals(db)
+            if command == "decide":
+                choice = Decision.model_validate(body)
+                key = _key(db, choice.ref)
+                updated = db.execute(
+                    """UPDATE identity_proposals SET status=?,source=?
+                    WHERE key=? AND duration_ms=? AND status='pending'""",
+                    (choice.decision, choice.source, key, choice.duration_ms),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("Propuesta inexistente o ya revisada")
+                return {"status": choice.decision, "published": False}
+            return [
+                {
+                    "ref": key[:12],
+                    "isrc": code,
+                    "duration_ms": duration,
+                    "status": status,
+                    "source": source,
+                }
+                for key, code, duration, status, source in db.execute(
+                    "SELECT key,isrc,duration_ms,status,source FROM identity_proposals ORDER BY key,duration_ms"
+                )
+            ]
         if command == "pending":
             return {
                 "namespace": POOL if profile == "shared" else path.stem[8:],
