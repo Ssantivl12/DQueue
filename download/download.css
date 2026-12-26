@@ -20,8 +20,8 @@ em{color:var(--orange);font-weight:660}
 .download:hover{background:#ffa575;transform:translateY(-2px)}
 .info,footer{color:#afadbf;font-size:14px;margin-top:13px}
 .art{width:46%;aspect-ratio:1;position:relative;justify-content:center}
-.disc{width:94%;height:auto;border-radius:50%;box-shadow:0 22px 60px #05175588;transform:rotate(-12deg)}
-.art:before{content:"";position:absolute;inset:-1%;border-radius:50%;border:1px solid #345794;border-top-color:#5ae4fa;border-right-color:#ff8149;transform:rotate(-21deg)}
+.disc{width:94%;height:auto;border-radius:50%;box-shadow:0 22px 60px #05175588}
+.art:before{content:"";position:absolute;inset:-1%;border-radius:50%;border:1px solid #345794;border-top-color:#5ae4fa;border-right-color:#ff8149}
 .player{position:absolute;right:1%;bottom:6%;width:68%;padding:4% 5%;gap:7%;border-radius:24px;
 background:#11255c;border:1px solid #345794;box-shadow:0 12px 30px #08081888;transform:rotate(-6deg)}
 .player svg:first-child{width:15%;height:auto}
