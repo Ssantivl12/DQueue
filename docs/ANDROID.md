@@ -12,14 +12,15 @@ propuesta modifica por sí sola la cola ni las medidas musicales.
 del dispositivo pueden quedar registrados. La sincronización habitual de
 huellas continúa.
 
-[DQueue 0.12.1](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+[DQueue 0.12.2](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 
 Toca el logo para volver al inicio sin perder la cola. Pulsa ☰ para abrir
-el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
+el menú lateral. Para cerrarlo, toca fuera o desliza el panel hacia la izquierda
+al menos un cuarto de su ancho. También puedes usar la X, Atrás o Escape.
 La marca de verificación indica la sección abierta. Las acciones principales
-van en naranja y las secundarias en azul con borde. En **Archivos locales**
+van en naranja. El contorno indica el foco del teclado. En **Archivos locales**
 puedes cancelar antes de confirmar que quieres quitar las copias.
 
 | Opción | Para qué sirve |
@@ -108,6 +109,24 @@ externos de pista pueden diferir de la posición guardada en DQueue.
    siguen siendo elegibles. Pulsa **Reproducir** para reenviar cambios de cola.
    La vista refleja la última selección enviada, sin sincronizar avances externos.
    Las descargas de Spotify las reproduce su propia app.
+
+## Tus playlists
+
+**Mis me gusta** aparece primero en Inicio y en **Ver todas**. Abre las
+mismas canciones guardadas que **Ver canciones**. No crea una playlist
+en Spotify ni duplica el recuento de cobertura. También puedes buscar
+«favoritas» o «me gusta».
+
+Toca el lápiz de una fila para combinar una paleta y un recorte de papel.
+La vista previa muestra las capas y la textura antes de guardar. Pulsa
+**Guardar diseño** para conservarlos o la X para salir sin cambios.
+La app guarda el diseño en la base de esta cuenta y este teléfono,
+asociado al identificador de la lista. Cambiar su nombre, filtrar o
+actualizar la biblioteca conserva el diseño. No se envía al homelab.
+
+Cada lista nueva recibe una combinación libre de las 12 paletas y los 12
+recortes. Si se agotan las 144 combinaciones, se distinguen con un número.
+Las portadas se dibujan sin conexión en DQueue y no cambian las de Spotify.
 
 ## Clasificación de tu biblioteca
 
@@ -233,7 +252,7 @@ copias anteriores quedan separadas. Vuelve a elegir los originales tras entrar.
 
 Consulta [cómo llegan las correcciones](INVESTIGACION.md) y [cómo se firma la APK](OPERACION.md).
 
-## Comprobación de los menús en 0.12.1
+## Comprobación de los menús en 0.12.2
 
 La revisión sigue las guías de Android sobre [botones](https://developer.android.com/develop/ui/compose/components/button),
 [menú lateral](https://developer.android.com/develop/ui/compose/components/drawer)
@@ -241,6 +260,7 @@ y [accesibilidad](https://developer.android.com/guide/topics/ui/accessibility/ap
 [La prueba de la APK](../scripts/check_apk.py) usa Chrome con los recursos
 empaquetados y simula Spotify, el puente nativo y la red. Recorre el menú a
 360 × 740 y comprueba Sincronización también a 320 × 640 y 412 × 915.
-Revisa los botones, el foco con teclado, los desplegables y la cancelación
-del borrado. Queda por validar en un teléfono físico el efecto del bloqueo
+Revisa el toque exterior, los deslizamientos, la cancelación de gestos, los
+botones, el foco con teclado, los desplegables y la cancelación del borrado.
+Queda por validar en un teléfono físico el efecto del bloqueo
 de capturas, la lectura con TalkBack y el tamaño de fuente del sistema.

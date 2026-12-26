@@ -21,7 +21,7 @@ if (inApk) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.12.1';
+export const version = '0.12.2';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -73,7 +73,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>15 ? info.version : version;
+    return info.code>16 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
