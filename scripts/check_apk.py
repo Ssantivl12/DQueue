@@ -38,6 +38,7 @@ def check(browser, api, apk):
     retries = []
     gaps_sent = []
     proposed = []
+    sync_requests = []
     streams = []
     totals = []
     sources_read = []
@@ -46,7 +47,7 @@ def check(browser, api, apk):
     playlist_reads = []
     version = "C-v1"
     scanning = ""
-    available = 13
+    available = 14
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -70,7 +71,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.11.0" if available == 13 else "0.12.0"},
+                    json={"code": available, "version": "0.12.0" if available == 14 else "0.13.0"},
                     headers=cors,
                 )
             assert url.path in {
@@ -103,9 +104,14 @@ def check(browser, api, apk):
                     )
                     assert not headers["authorization"].startswith("Bearer test-")
             if request.method == "GET" and url.path.endswith("/changes"):
+                sync_requests.append(url.path)
                 assert headers["authorization"].startswith("Bearer ") and not url.query
                 streams.append(route)
                 return
+            if request.method == "POST" and url.path.endswith(
+                ("/feelings", "/research", "/events")
+            ):
+                sync_requests.append(url.path)
             response = api.request(
                 request.method, url.path, headers=headers, content=request.post_data
             )
@@ -303,6 +309,8 @@ def check(browser, api, apk):
         return page.get_by_role("button", name=label, exact=True)
 
     page.add_init_script("""window.DQueueVault = {
+        wifi: () => sessionStorage.getItem("cell")!=="true",
+        playback: (title,playing,ms,total) => {window.localPlayer={title,playing,ms,total};},
         takeLogin: () => {const data=sessionStorage.getItem("pendingGrant"); sessionStorage.removeItem("pendingGrant"); return data||"";},
         read: () => sessionStorage.getItem('fakeKeystore') || '',
         save: value => { sessionStorage.setItem('fakeKeystore',value); return true; }
@@ -355,12 +363,12 @@ def check(browser, api, apk):
     navigate("Actualizaciones")
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 14
+    available = 15
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 13
+    available = 14
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -407,11 +415,24 @@ def check(browser, api, apk):
     playlist_reads.clear()
     version = "C-v2"
     scanning = "incremental"
+    page.evaluate(
+        "sessionStorage.setItem('cell','true');window.dispatchEvent(new Event('dqueue-network'))"
+    )
+    expect(page.get_by_text("Usando la biblioteca local", exact=False)).to_be_visible()
+    saved_reads = len(library_reads)
+    before_cellular = len(sync_requests)
+    page.reload()
+    expect(button("Viaje")).to_be_visible(timeout=20000)
+    navigate("Sincronización")
+    expect(button("Permitir datos móviles")).to_be_visible()
+    assert len(library_reads) == saved_reads
+    assert len(sync_requests) == before_cellular
+    button("Volver").click()
     with page.expect_response(
         lambda r: r.request.method == "GET" and "C" * 22 + "/items" in r.url and "offset=4" in r.url
     ):
         page.evaluate(
-            "() => { const t=Date.now(); Date.now=()=>t+360000; window.dispatchEvent(new Event('online')); }"
+            "() => { const t=Date.now(); Date.now=()=>t+7*3600000; sessionStorage.removeItem('cell');window.dispatchEvent(new Event('dqueue-network')); }"
         )
     assert playlist_reads and all("C" * 22 in p for p in playlist_reads)
     scanning = "all"
@@ -463,6 +484,8 @@ def check(browser, api, apk):
     expect(page.get_by_text("Biblioteca revisada · 5 únicas", exact=False)).to_be_visible(
         timeout=30000
     )
+    button("Permitir datos móviles").click()
+    expect(button("Usar solo Wi-Fi")).to_be_visible()
     button("Volver").click()
     before = list(sources_read)
     button("Escuchar Viaje").click()
@@ -476,6 +499,11 @@ def check(browser, api, apk):
     print("Two quick plays, no new track pages", flush=True)
     playback.clear()
     button("Biblioteca").click()
+    page.reload()
+    button("Retomar cola").click()
+    expect(button("Reproducir Sin datos")).to_be_visible(timeout=60000)
+    assert not playback and sources_read == before
+    button("Biblioteca").click()
     navigate("Sincronización")
     assert page.evaluate("window.dqueueBack()")
     expect(button("Ver Spotify")).to_be_visible()
@@ -483,6 +511,7 @@ def check(browser, api, apk):
         navigate("Actualizar biblioteca")
     expect(button("Abrir menú")).to_be_enabled()
     navigate("Medir cobertura")
+    expect(page.get_by_text("Última medición guardada", exact=False)).to_be_visible()
     button("Iniciar medición").click()
     expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
     expect(page.get_by_text("5 canciones únicas")).to_be_visible()
@@ -713,7 +742,9 @@ def check(browser, api, apk):
     expect(button("Reproducir Local")).to_contain_text("Ya pasó")
     button("Reproducir").first.click()
     expect(button("Pausar").first).to_be_visible()
-    button("Pausar").first.click()
+    page.wait_for_function("window.localPlayer?.playing && !!window.dqueueMedia")
+    page.evaluate("window.dqueueMedia('pause',0)")
+    expect(button("Reproducir").first).to_be_visible()
     button("Biblioteca").click()
     navigate("Sincronización")
     expect(page.get_by_text("5 eventos pendientes")).to_be_visible()
@@ -729,6 +760,7 @@ def check(browser, api, apk):
     scanning = "all"
     login("bob")
     navigate("Sincronización")
+    expect(button("Permitir datos móviles")).to_be_visible()
     expect(page.get_by_text("Catálogo al día · revisión 1")).to_be_visible(timeout=60000)
     button("Volver").click()
     navigate("Medir cobertura")
@@ -766,6 +798,9 @@ def check(browser, api, apk):
     button("Cerrar sesión").click()
     expect(button("Conectar Spotify")).to_be_visible()
     login("alice")
+    navigate("Sincronización")
+    expect(button("Usar solo Wi-Fi")).to_be_visible()
+    button("Usar solo Wi-Fi").click()
     navigate("Perfil")
     button("Desactivar propuestas").click()
     expect(button("Activar propuestas")).to_be_enabled()
