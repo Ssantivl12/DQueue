@@ -47,7 +47,7 @@ def check(browser, api, apk):
     playlist_reads = []
     version = "C-v1"
     scanning = ""
-    available = 15
+    available = 16
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -71,7 +71,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.12.1" if available == 15 else "0.13.0"},
+                    json={"code": available, "version": "0.12.2" if available == 16 else "0.13.0"},
                     headers=cors,
                 )
             assert url.path in {
@@ -190,7 +190,7 @@ def check(browser, api, apk):
             return route.fulfill(status=204, headers=cors)
         if url.path.endswith("/items") or url.path == "/v1/me/tracks":
             sources_read.append(url.path)
-        if url.path.endswith("C" * 22 + "/items"):
+        if url.path.endswith(("C" * 22 + "/items", "D" * 22 + "/items")):
             items = []
         elif url.path == "/v1/me/playlists":
             items = [{"id": "B" * 22, "name": "Viaje"}]
@@ -233,6 +233,8 @@ def check(browser, api, apk):
             if url.path == "/v1/me/playlists":
                 items[0]["snapshot_id"] = "B-v1"
                 items.append({"id": "C" * 22, "name": "Otra lista", "snapshot_id": version})
+                if scanning == "art":
+                    items.insert(0, {"id": "D" * 22, "name": "Nueva", "snapshot_id": "D-v1"})
             if "/playlists/" in url.path:
                 playlist_reads.append(url.path)
             if url.path == "/v1/me/tracks":
@@ -348,21 +350,16 @@ def check(browser, api, apk):
         },
     )
 
-    def check_button(target):
+    def check_button(target, *, plain=False):
         expect(target).to_be_visible()
-        bounds, border, fill, parent = target.evaluate("""node => {
+        bounds, border, fill = target.evaluate("""node => {
             const style = getComputedStyle(node);
-            return [node.getBoundingClientRect().toJSON(), style.borderTopWidth, style.backgroundColor,
-              getComputedStyle(node.parentElement).backgroundColor];
+            return [node.getBoundingClientRect().toJSON(), style.borderTopWidth, style.backgroundColor];
         }""")
         assert bounds["height"] >= 48 and bounds["width"] >= 48, bounds
         assert bounds["left"] >= 0 and bounds["right"] <= page.viewport_size["width"], bounds
-        assert float(border.removesuffix("px")) > 0 and fill != parent, (
-            target,
-            border,
-            fill,
-            parent,
-        )
+        assert border == "0px", (target, border)
+        assert (fill == "rgba(0, 0, 0, 0)") == plain, (target, fill)
 
     def navigate(label):
         button("Abrir menú").click()
@@ -381,12 +378,12 @@ def check(browser, api, apk):
     check_button(button("Buscar actualización"))
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 16
+    available = 17
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 15
+    available = 16
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -452,7 +449,7 @@ def check(browser, api, apk):
             "Permitir datos móviles",
             "¿Qué se envía?",
         ):
-            check_button(button(label))
+            check_button(button(label), plain=label == "¿Qué se envía?")
         assert page.locator("#phone-scroll").evaluate("n => n.scrollWidth <= n.clientWidth")
     button("¿Qué se envía?").click()
     expect(button("¿Qué se envía?")).to_have_attribute("aria-expanded", "true")
@@ -481,6 +478,7 @@ def check(browser, api, apk):
     button("Abrir menú").click()
     expect(page.locator("#phone-menu")).to_be_visible()
     page.locator("#close-menu").click(trial=True)
+    check_button(button("Cerrar menú"), plain=True)
     expect(
         page.locator("#phone-menu").get_by_role("button", name="Inicio", exact=True)
     ).to_have_attribute("aria-current", "page")
@@ -492,7 +490,9 @@ def check(browser, api, apk):
         "Medir cobertura",
         "Actualizaciones",
     ):
-        check_button(page.locator("#phone-menu").get_by_role("button", name=label, exact=True))
+        check_button(
+            page.locator("#phone-menu").get_by_role("button", name=label, exact=True), plain=True
+        )
     if os.getenv("DQUEUE_SHOTS"):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "drawer.png", animations="disabled")
     assert page.evaluate("window.dqueueBack()")
@@ -501,6 +501,49 @@ def check(browser, api, apk):
     page.keyboard.press("Escape")
     expect(page.locator("#phone-menu")).to_have_count(0)
     cdp = page.context.new_cdp_session(page)
+
+    drawer = page.locator("#phone-menu")
+
+    def open_drawer():
+        button("Abrir menú").click()
+        page.locator("#close-menu").click(trial=True)
+
+    def swipe(points, cancel=False):
+        for i, (x, y) in enumerate(points):
+            cdp.send(
+                "Input.dispatchTouchEvent",
+                {"type": "touchMove" if i else "touchStart", "touchPoints": [{"x": x, "y": y}]},
+            )
+        cdp.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchCancel" if cancel else "touchEnd", "touchPoints": []},
+        )
+
+    open_drawer()
+    page.mouse.click(342, 229)
+    expect(drawer).to_have_count(0)
+    open_drawer()
+    page.touchscreen.tap(342, 350)
+    expect(drawer).to_have_count(0)
+    open_drawer()
+    for points, cancel in [
+        ([(220, 160), (198, 161), (175, 162)], False),
+        ([(220, 160), (180, 161), (75, 162)], True),
+        ([(220, 160), (160, 160), (65, 160), (205, 159)], False),
+        ([(80, 160), (120, 160), (240, 160)], False),
+        ([(200, 375), (196, 307), (190, 188)], False),
+    ]:
+        swipe(points, cancel)
+        page.locator("#close-menu").click(trial=True)
+        expect(drawer).to_be_visible()
+        assert abs(drawer.bounding_box()["x"]) < 1
+    swipe([(230, 160), (195, 160), (128, 158), (50, 159)])
+    expect(drawer).to_have_count(0)
+    expect(button("Ver Spotify")).to_be_visible()
+    open_drawer()
+    button("Cerrar menú").click()
+    expect(drawer).to_have_count(0)
+    expect(button("Ver Spotify")).to_be_visible()
 
     def touch(kind, y):
         cdp.send(
@@ -531,6 +574,21 @@ def check(browser, api, apk):
     expect(page.get_by_text("Playlists actualizadas.", exact=False)).to_have_count(0)
     button("DQueue, inicio").click()
     expect(button("Ver Spotify")).to_be_visible()
+    expect(button("Mis me gusta")).to_be_visible()
+    button("Personalizar Viaje").click()
+    button("Color Rosa").click()
+    button("Figura Corazón").click()
+    expect(button("Guardar diseño")).to_be_disabled()
+    button("Color Menta").click()
+    button("Figura Cumbres").click()
+    assert page.locator('[aria-label^="Figura "] canvas').evaluate_all("""nodes => {
+        const images=nodes.map(c=>c.toDataURL());
+        return images.length===12 && new Set(images).size===12;
+    }""")
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "art.png")
+    button("Guardar diseño").click()
+    expect(button("Guardar diseño")).to_have_count(0)
     if os.getenv("DQUEUE_SHOTS"):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "shelf.png")
     navigate("Sincronización")
@@ -557,9 +615,18 @@ def check(browser, api, apk):
     expect(button("Reproducir Sin datos")).to_be_visible(timeout=60000)
     assert not playback and sources_read == before
     button("Biblioteca").click()
+
+    def check_art(name, color, shape):
+        button("Personalizar " + name).click()
+        expect(button("Color " + color)).to_have_attribute("aria-pressed", "true")
+        expect(button("Figura " + shape)).to_have_attribute("aria-pressed", "true")
+        button("Cerrar").click()
+
+    check_art("Viaje", "Menta", "Cumbres")
     navigate("Sincronización")
     assert page.evaluate("window.dqueueBack()")
     expect(button("Ver Spotify")).to_be_visible()
+    scanning = "art"
     navigate("Sincronización")
     with page.expect_response(lambda r: "/v1/me/playlists?" in r.url and r.request.method == "GET"):
         button("Actualizar biblioteca").click()
@@ -567,6 +634,28 @@ def check(browser, api, apk):
         timeout=30000
     )
     expect(button("Abrir menú")).to_be_enabled()
+    button("Volver").click()
+    check_art("Nueva", "Naranja", "Órbita")
+    check_art("Viaje", "Menta", "Cumbres")
+    check_art("Mis me gusta", "Rosa", "Corazón")
+    button("Ver Spotify").click()
+    assert page.locator("#phone-scroll canvas").evaluate_all("""nodes =>
+        nodes.length===4 && new Set(nodes.map(c=>c.toDataURL())).size===4
+    """)
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "lists.png")
+    page.get_by_label("Buscar una playlist").fill("favoritas")
+    expect(button("Viaje")).to_have_count(0)
+    expect(button("Mis me gusta")).to_be_visible()
+    button("Personalizar Mis me gusta").click()
+    button("Color Lila").click()
+    button("Figura Flor").click()
+    button("Guardar diseño").click()
+    expect(button("Guardar diseño")).to_have_count(0)
+    button("Mis me gusta").click()
+    expect(button("Reproducir Sin datos")).to_be_visible()
+    button("Biblioteca").click()
+    scanning = "all"
     navigate("Medir cobertura")
     expect(page.get_by_text("Última medición guardada", exact=False)).to_be_visible()
     button("Iniciar medición").click()
@@ -742,6 +831,7 @@ def check(browser, api, apk):
     assert len(playback) == 4
     button("Similares").click()
     expect(page.get_by_text("Valencia 80 · Activación 60")).to_be_visible()
+    check_button(button("Cerrar"), plain=True)
     check_button(button("Cómo me hace sentir"))
     page.context.set_offline(True)
     button("Cómo me hace sentir").click()
@@ -841,6 +931,8 @@ def check(browser, api, apk):
     before_bob = len(gaps_sent)
     scanning = "all"
     login("bob")
+    check_art("Viaje", "Naranja", "Órbita")
+    check_art("Mis me gusta", "Rosa", "Corazón")
     navigate("Sincronización")
     expect(button("Permitir datos móviles")).to_be_visible()
     expect(page.get_by_text("Catálogo al día · revisión 1")).to_be_visible(timeout=60000)
@@ -880,6 +972,8 @@ def check(browser, api, apk):
     button("Cerrar sesión").click()
     expect(button("Conectar Spotify")).to_be_visible()
     login("alice")
+    check_art("Viaje", "Menta", "Cumbres")
+    check_art("Mis me gusta", "Lila", "Flor")
     navigate("Sincronización")
     expect(button("Usar solo Wi-Fi")).to_be_visible()
     button("Usar solo Wi-Fi").click()
