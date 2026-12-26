@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, FlatList, Image, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text,
   TextInput, useWindowDimensions, View,
@@ -146,6 +146,18 @@ function button(label: string, onPress: () => void, opts: {
   </Pressable>;
 }
 
+function Details({title,text}:{title:string;text:string}) {
+  const [open,setOpen]=useState(false);
+  return <>
+    <Pressable accessibilityRole="button" accessibilityState={{expanded:open}} onPress={()=>setOpen(!open)}
+      style={({pressed})=>[s.syncLine,{minHeight:48},pressed && s.pressed]}>
+      <Text style={[s.trackTitle,s.flex]}>{title}</Text>
+      <Feather name={open?'chevron-up':'chevron-down'} size={18} color={ink}/>
+    </Pressable>
+    {open && <Text style={s.hint}>{text}</Text>}
+  </>;
+}
+
 function FeelingEditor({track,save,busy}:{track:Track;save:(choice:FeelingChoice)=>void;busy:boolean}) {
   const [v,setV]=useState<number>();
   const [a,setA]=useState<number>();
@@ -232,8 +244,7 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
   return <>
     <View style={s.box}>
       <Text style={s.h2}>Cobertura de tu música</Text>
-      <Text style={s.hint}>Revisa tus canciones guardadas y todas las playlists que Spotify permita leer. Necesitas Internet. Tu cola se mantiene intacta.</Text>
-      <Text style={s.hint}>DQueue busca pendientes automáticamente. Este informe permite revisar el detalle. El catálogo común reúne las huellas de grabación y los campos faltantes sin nombres de usuario ni playlists.</Text>
+      <Text style={s.hint}>Guardadas y playlists sin repetir canciones. Medir de nuevo requiere conexión.</Text>
       <Text style={s.trackTitle}>{research}</Text>
       {!report && !status && last && <Text style={s.hint}>
         Última medición guardada · {new Date(last.measured).toLocaleString('es')}{'\n'}
@@ -255,10 +266,9 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
         <Text style={s.trackTitle}>Con ánimo · {ratio(report.labels)}</Text>
         <Text style={s.trackTitle}>Con datos acústicos · {ratio(report.acoustic)}</Text>
         <Text style={s.hint}>Con las tres medidas · {ratio(report.full)}</Text>
-        <Text style={s.hint}>Contamos tempo, sonoridad y frecuencia de ataques. Basta una medida para tener datos acústicos.</Text>
         <Text style={s.hint}>{report.duplicates} repeticiones · {report.noCode} sin ISRC válido</Text>
-        <Text style={s.hint}>Unimos por ISRC. Si falta, usamos el ID de Spotify. Dos ediciones sin código podrían contar por separado.</Text>
-        <Text style={s.hint}>{report.skipped} entradas excluidas entre archivos locales, episodios y pistas sin identificar.</Text>
+        <Text style={s.hint}>{report.skipped} entradas excluidas</Text>
+        <Details title="¿Cómo se calcula?" text="Unimos por ISRC o, si falta, por ID de Spotify. Dos ediciones pueden contar por separado. Excluimos archivos locales, episodios y pistas sin identificar. Contamos como acústica cualquier medida de tempo, sonoridad o frecuencia de ataques."/>
         {!!report.warning && <Text style={s.error}>{report.warning}</Text>}
       </View>
       <View style={s.box}>
@@ -490,6 +500,21 @@ export default function App() {
   const [showGraph, setShowGraph] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  const [lastCheck,setLastCheck]=useState('');
+  const [stats,setStats]=useState<Awaited<ReturnType<typeof phone.proposalStats>>>();
+  const diagnostics=inApk && (panel==='sync' || panel==='updates') && !drawer && !showGraph && !showSummary && !opening && !message && !notice;
+  useLayoutEffect(()=>{
+    if (!diagnostics) return;
+    const vault=(window as any).DQueueVault;
+    const frame=requestAnimationFrame(()=>vault?.diagnostics?.(true));
+    return ()=>{cancelAnimationFrame(frame);vault?.diagnostics?.(false);};
+  },[diagnostics]);
+  useEffect(()=>{
+    if (panel!=='sync' || !account || !proposals) return;
+    let active=true;
+    phone.proposalStats().then(value=>{if(active) setStats(value);}).catch(()=>{if(active) setStats(undefined);});
+    return ()=>{active=false;};
+  },[panel,account,proposals,research,libraryStatus,lastCheck]);
   const [graph, setGraph] = useState<Neighbors>();
   const [graphError, setGraphError] = useState('');
   const [ambienceDraft, setAmbienceDraft] = useState('');
@@ -594,13 +619,14 @@ export default function App() {
     network();
     const release=mobile.watchNetwork(network);
     phone.cached<Session>('active-queue').then(value=>{if(mounted && value) setSavedQueue(true);}).catch(()=>{});
+    setStats(undefined);setLastCheck('');
     setProposals(undefined);
     phone.proposalConsent().then(value=>{if (mounted) setProposals(value);})
       .catch(()=>{if (mounted) setMessage('No se pudo leer la preferencia de investigación.');});
     phone.resume().then(saved=>{if (mounted) setHasLocal(!!saved);})
       .catch(()=>{if (mounted) setMessage('No se pudo abrir la biblioteca local.');});
     const stop=phone.watchSync((n,status)=>{setPending(n);setSyncState(status);});
-    const stopResearch=phone.watchResearch(setResearch,()=>setCatalogVersion(v=>v+1));
+    const stopResearch=phone.watchResearch(setResearch,()=>setCatalogVersion(v=>v+1),setLastCheck);
     const stopLibrary=watchLibrary(setLibraryStatus,(items,fresh)=>{
       setChoices(items);
       if (fresh) setCheckedAt(new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}));
@@ -1294,7 +1320,7 @@ export default function App() {
           button('Elegir archivos',chooseAudio,{primary:true,icon:'folder',disabled:busy})}
         </View>
       </View>
-      <Text style={s.hint}>{account ? 'Tus copias locales están disponibles sin conexión en esta cuenta.' : 'Modo invitado · Los archivos y las valoraciones solo duran hasta salir. Inicia sesión primero para conservarlos.'}</Text>
+      <Text style={s.hint}>{account ? 'Copias sin conexión para esta cuenta.' : 'Como invitado, pierdes las copias y valoraciones al salir.'}</Text>
       {hasLocal && <>
         <View style={s.actions}>
           {button('Reemplazar lista',chooseAudio,{icon:'folder',disabled:busy})}
@@ -1317,38 +1343,62 @@ export default function App() {
     {panel==='profile' && account && <View style={s.box}>
       <Text style={s.h2}>Perfil</Text>
       {connectionInfo}
-      <Text style={s.hint}>Tus valoraciones y tus archivos locales pertenecen a esta cuenta. Para cambiar de cuenta, cierra sesión y elige la otra en Spotify.</Text>
+      <Text style={s.hint}>Tus archivos y valoraciones son privados. Cierra sesión para cambiar de cuenta.</Text>
       {button('Cerrar sesión',()=>void run(signOut),{icon:'log-out',disabled:busy})}
       <Text style={s.trackTitle}>Propuestas de identificación</Text>
-      <Text style={s.hint}>Si lo activas, enviaremos el código ISRC y la duración de canciones pendientes para revisión manual. El código permite identificar la canción. No se incluyen tu cuenta, listas ni valoraciones.</Text>
-      <Text style={s.hint}>Solo afecta a esta cuenta en este teléfono. Al desactivar se cancelan los envíos pendientes. Las propuestas ya enviadas se conservan sin asociarlas a tu cuenta.</Text>
+      <Text style={s.hint}>Comparte el ISRC y la duración para identificar canciones pendientes. Cada propuesta pasa por revisión manual.</Text>
+      <Text style={s.hint}>Solo en esta cuenta y teléfono. Desactivar cancela lo pendiente. Lo enviado se conserva sin tu cuenta, listas ni valoraciones.</Text>
       {button(proposals ? 'Desactivar propuestas' : 'Activar propuestas',()=>void run(async()=>{
         const enabled=!proposals;
         await phone.setProposalConsent(enabled);
         setProposals(enabled);
         if (enabled) updateLibrary?.();
       }),{icon:proposals?'check-square':'square',disabled:busy || proposals===undefined})}
-      <Text style={s.secondary}>{proposals===undefined?'Consultando preferencia…':proposals?'Activadas · Requieren revisión':'Desactivadas'}</Text>
+      {proposals===undefined && <Text style={s.secondary}>Consultando preferencia…</Text>}
     </View>}
     {panel==='updates' && versionPanel}
-    {panel === 'sync' && account && <View style={s.box}>
-      <Text style={s.h2}>Sincronización automática</Text>
-      <Text style={s.trackTitle}>{allowMobile?'Wi-Fi y datos móviles':'Solo Wi-Fi'}</Text>
-      <Text style={s.hint}>La biblioteca, el catálogo y los cambios pendientes se actualizan al abrir DQueue o recuperar una red permitida. Spotify gestiona su propia reproducción y puede usar datos al escuchar música.</Text>
-      {button(allowMobile?'Usar solo Wi-Fi':'Permitir datos móviles',()=>void run(async()=>{
-        mobile.setMobileSync(!allowMobile);
-        setAllowMobile(mobile.mobileSync());setSyncAllowed(mobile.canSync());
-      }),{icon:allowMobile?'wifi':'smartphone',disabled:busy})}
-      <Text style={s.trackTitle}>Eventos · {syncState}</Text>
-      {pending>=0 && <Text style={s.secondary}>{pending} eventos pendientes</Text>}
-      <Text style={s.hint}>Los cambios se guardan en esta cuenta hasta recibir confirmación. La sincronización se pausa con la pantalla bloqueada.</Text>
-      <Text style={s.trackTitle}>{research}</Text>
-      <Text style={s.trackTitle}>Catálogo común</Text>
-      <Text style={s.hint}>{libraryStatus}</Text>
-      <Text style={s.hint}>Al conectar o volver, revisamos cambios en tu biblioteca. Con DQueue abierta, el servidor avisa cuando hay correcciones. Tus sensaciones se guardan solo en tu cuenta.</Text>
-      {button('Actualizar catálogo',phone.syncCatalog,{icon:'refresh-cw',disabled:busy})}
-      <Text style={s.hint}>Los audios, nombres de archivo y playlists de Spotify quedan fuera de los envíos. No se restauran archivos desde el servidor.</Text>
-    </View>}
+    {panel === 'sync' && account && <>
+      <View style={s.box}>
+        <Text style={s.h2}>Biblioteca de Spotify</Text>
+        <Text style={s.hint}>Canciones guardadas y playlists</Text>
+        <Text style={s.hint} accessibilityLiveRegion="polite">{libraryStatus.replace(/^(\d+ de \d+) · .*/, 'Revisando lista $1…')}</Text>
+        {button('Actualizar biblioteca',()=>void run(async()=>{
+          if (!mobile.canSync()) {
+            await phone.planScan(Date.now());
+            setLibraryStatus(mobile.waitReason()+' · Actualización pendiente');
+            return;
+          }
+          updateLibrary?.(true);
+        }),{icon:'music',disabled:busy})}
+      </View>
+      <View style={s.box}>
+        <Text style={s.h2}>Catálogo común</Text>
+        <Text style={s.hint}>Datos acústicos y etiquetas de ánimo</Text>
+        <Text style={s.trackTitle} accessibilityLiveRegion="polite">{research}</Text>
+        {lastCheck && <Text style={s.secondary}>Última consulta · {lastCheck}</Text>}
+        {button('Actualizar catálogo',()=>{
+          if (!mobile.canSync()) { setResearch(mobile.waitReason()+' · Se actualizará automáticamente');return; }
+          setResearch('Actualizando catálogo…');
+          phone.syncCatalog();
+        },{icon:'refresh-cw'})}
+        <Text style={s.trackTitle}>Propuestas de identificación</Text>
+        <Text style={s.hint} accessibilityLiveRegion="polite">{proposals===undefined?'Consultando preferencia…':!proposals?'Desactivadas en Perfil':!stats?'Leyendo pendientes…':
+          'Recibidas para revisión · '+stats.sent+'   /   Por enviar · '+stats.queued}</Text>
+        {proposals && stats?.eligible===0 && <Text style={s.hint}>Sin pendientes con ISRC y duración disponibles.</Text>}
+      </View>
+      <View style={s.box}>
+        <Text style={s.h2}>{allowMobile?'Wi-Fi y datos móviles':'Solo Wi-Fi'}</Text>
+        {button(allowMobile?'Usar solo Wi-Fi':'Permitir datos móviles',()=>void run(async()=>{
+          mobile.setMobileSync(!allowMobile);
+          setAllowMobile(mobile.mobileSync());setSyncAllowed(mobile.canSync());
+        }),{icon:allowMobile?'wifi':'smartphone',disabled:busy})}
+        <Text style={s.hint}>DQueue sincroniza mientras está abierta. Spotify puede usar datos al reproducir.</Text>
+        <Text style={s.trackTitle}>Eventos · {syncState}</Text>
+        {pending>=0 && <Text style={s.secondary}>{pending===1?'1 evento pendiente':pending+' eventos pendientes'}</Text>}
+        <Details title="¿Qué se envía?" text="El catálogo recibe huellas y campos faltantes. Si activas las propuestas, también recibe el ISRC y la duración. La cobertura y tus valoraciones son privadas. Audios, nombres de archivo y listas se quedan en el teléfono."/>
+        <Text style={s.secondary}>DQueue · v{mobile.version}</Text>
+      </View>
+    </>}
     {panel === 'spotify' && inApk && shelf}
     {panel === 'spotify' && !inApk && <View style={s.box}>
       <Text style={s.h2}>Biblioteca de Spotify</Text>
@@ -1444,12 +1494,6 @@ export default function App() {
             {account && menuItem('Sincronización','cloud','sync')}
             {account && menuItem('Medir cobertura','bar-chart-2','coverage')}
             {menuItem('Actualizaciones','download-cloud','updates')}
-            {account && <Pressable accessibilityRole="button" style={s.menuItem}
-              accessibilityLabel={panel==='coverage'?'Repetir medición':'Actualizar biblioteca'}
-              onPress={()=>{setDrawer(false);refresh();}}>
-              <Feather name="refresh-cw" color={muted} size={20}/>
-              <Text style={s.menuText}>{panel==='coverage'?'Repetir medición':'Actualizar biblioteca'}</Text>
-            </Pressable>}
           </ScrollView>
           <Text style={[s.hint,s.menuVersion]}>DQueue · v{mobile.version}</Text>
         </View>

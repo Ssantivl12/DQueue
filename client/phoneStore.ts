@@ -186,24 +186,32 @@ export async function proposalConsent() {
   return (await read((await db()).transaction('state').objectStore('state').get('send-proposals')))===true;
 }
 
+export async function proposalStats() {
+  const state=(await db()).transaction('state').objectStore('state');
+  const [pending,sent,eligible]=await Promise.all([
+    read(state.get('queued-proposals')),read(state.get('sent-proposals')),read(state.get('proposal-count')),
+  ]);
+  return {queued:Number(pending?.size ?? 0),sent:Number(sent?.size ?? 0),eligible:eligible as number|undefined};
+}
+
 export async function setProposalConsent(enabled:boolean) {
   consentVersion++;
   const tx=(await db()).transaction('state','readwrite');
   const state=tx.objectStore('state');
   state.put(enabled,'send-proposals');
-  if (enabled) state.put(0,'next-scan');
-  else state.delete('queued-proposals');
+  state.delete('proposal-count');
+  if (!enabled) state.delete('queued-proposals');
   await done(tx);
   consentVersion++;
   syncCatalog();
 }
 
 export async function queueResearch(gaps:Gap[],suggestions?:Map<string,Suggestion>) {
-  if (!gaps.length) return;
+  if (!gaps.length && !suggestions) return;
   const tx=(await db()).transaction(['state','shared-outbox'],'readwrite');
   const state=tx.objectStore('state');
   const known:Map<string,number>=(await read(state.get('shared-known'))) ?? new Map();
-  const enabled=suggestions?.size && await read(state.get('send-proposals'))===true;
+  const enabled=suggestions!==undefined && await read(state.get('send-proposals'))===true;
   const queued:Map<string,Suggestion>=(enabled && await read(state.get('queued-proposals'))) || new Map();
   const sent:Map<string,number>=(enabled && await read(state.get('sent-proposals'))) || new Map();
   let added=false;
@@ -218,12 +226,13 @@ export async function queueResearch(gaps:Gap[],suggestions?:Map<string,Suggestio
     added=true;
   }
   if (added) state.put(known,'shared-known');
+  if (enabled) state.put(suggestions!.size,'proposal-count');
   if (added && enabled) state.put(queued,'queued-proposals');
   await done(tx);
   if (added) syncCatalog();
 }
 
-export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
+export function watchResearch(notify:(status:string)=>void, changed:()=>void, checked:(time:string)=>void) {
   const owner=mobile.identity()!.owner;
   let timer:ReturnType<typeof setTimeout>, active=true, running=false, again=false, backoff=3000;
   const current=()=>active && mobile.identity()?.owner===owner;
@@ -239,6 +248,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
     try {
       const store=await db();
       if (!mobile.canSync()) { notify(mobile.waitReason()+' · catálogo guardado'); return; }
+      notify('Actualizando catálogo…');
       let failed=false;
       for (const name of ['complete-counts','partial-counts']) {
         try {
@@ -262,12 +272,13 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
           read(tx.objectStore('state').get('send-proposals')),
           read<Map<string,Suggestion>|undefined>(tx.objectStore('state').get('queued-proposals')),
           read<Gap[]>(tx.objectStore('shared-outbox').getAll(undefined,1000))]);
-        if (gaps.length) notify('Enviando pendientes…');
+        const limit=enabled && queued?.size ? 200 : 1000;
+        if (gaps.length) notify(queued?.size ? 'Enviando propuestas · '+queued.size+' pendientes' : 'Enviando pendientes…');
         let after=cursor ?? 0;
-        const batch=gaps.map(gap=>({...gap,proposal:enabled===true ? queued?.get(gap.key) : undefined}));
+        const batch=gaps.slice(0,limit).map(gap=>({...gap,proposal:enabled===true ? queued?.get(gap.key) : undefined}));
         const reply=await mobile.research(owner,after,batch,()=>current() && version===consentVersion);
         if (!current()) return;
-        if (reply?.accepted!==gaps.length || !Array.isArray(reply.changes) || reply.changes.length>500 ||
+        if (reply?.accepted!==batch.length || !Array.isArray(reply.changes) || reply.changes.length>500 ||
             typeof reply.more!=='boolean' || (reply.more && !reply.changes.length)) throw new Error();
         for (const change of reply.changes) {
           if (!Number.isSafeInteger(change.revision) || change.revision<=after ||
@@ -302,15 +313,17 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
           await done(write);
           if (current() && reply.changes.length) changed();
         }
-        if (!reply.more && gaps.length<1000) {
+        if (!reply.more && batch.length<limit) {
           if (failed) throw new Error();
           backoff=3000;
+          checked(new Date().toLocaleTimeString('es'));
           notify('Catálogo al día · revisión '+after);
           break;
         }
       }
-    } catch {
-      if (current()) notify('Catálogo pendiente · reintento automático');
+    } catch (error) {
+      const code=error instanceof Error && /^HTTP [0-9]{3}$/.test(error.message) ? error.message : 'Catálogo pendiente';
+      if (current()) notify(code+' · reintento automático');
       wait=backoff; backoff=Math.min(backoff*2,300000);
     } finally {
       running=false;

@@ -21,7 +21,7 @@ if (inApk) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.12.0';
+export const version = '0.12.1';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -73,7 +73,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>14 ? info.version : version;
+    return info.code>15 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -258,7 +258,7 @@ async function relay(owner:string, endpoint:string, body:object,valid=()=>true) 
       if (tokens===current) tokens=undefined;
       continue;
     }
-    if (!response.ok) throw new Error('Envío pendiente.');
+    if (!response.ok) throw new Error('HTTP '+response.status);
     return response.json();
   }
 }

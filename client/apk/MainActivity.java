@@ -115,6 +115,7 @@ public final class MainActivity extends Activity {
         }
         setContentView(frame);
         if (Build.VERSION.SDK_INT >= 33) {
+            setRecentsScreenshotEnabled(false);
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         }
@@ -183,6 +184,14 @@ public final class MainActivity extends Activity {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
             return generator.generateKey();
+        }
+
+        @JavascriptInterface public void diagnostics(boolean visible) {
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (visible) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            });
         }
 
         @JavascriptInterface public String takeLogin() { return pendingLogin.getAndSet(""); }

@@ -1,6 +1,6 @@
 import {identity, scanPage, SpotifyError,canSync,waitReason,watchNetwork} from './androidSpotify';
 import {fingerprints, index, normalizeISRC, resolveRecording, type Gap} from './phoneQueue';
-import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts} from './phoneStore';
+import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts,proposalConsent,proposalStats} from './phoneStore';
 
 type Song = {id:string; code:string|null; name:string;title:string;artist:string;uri:string|null; duration?:number};
 type Source = {id:string; name:string; songs:Song[]; snapshot?:string; problem?:string};
@@ -52,7 +52,7 @@ type List={id:string;name:string;snapshot?:string};
 const pending=new Map<string,{result:Promise<Batch>;listeners:Set<(text:string)=>void>}>();
 export const recentLists=()=>cached<List[]>('lists');
 let notifyLists:((lists:List[])=>void)|undefined;
-export let updateLibrary:((lists?:List[])=>void)|undefined;
+export let updateLibrary:((lists?:List[]|true)=>void)|undefined;
 
 async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,progress:(s:string)=>void) {
   const owner=identity()?.owner;
@@ -123,6 +123,37 @@ async function dateGaps(owner:string, gaps:Recording[], complete:boolean, signal
     times.set(key,since);
   }
   if (!signal.aborted && identity()?.owner===owner) await rememberMissing(times);
+}
+
+async function restoreProposals(signal:AbortSignal) {
+  const owner=identity()?.owner;
+  if (!owner || !await proposalConsent() || (await proposalStats()).eligible!==undefined) return;
+  const lists=await recentLists();
+  const ids=['saved',...(lists ?? []).map(list=>list.id)];
+  const songs=new Map<string,number>();
+  let incomplete=!lists;
+  for (const id of ids) {
+    if (signal.aborted || identity()?.owner!==owner) return;
+    const batch=await cached<Batch>(id);
+    if (!batch) { incomplete=true; continue; }
+    for (const song of batch.songs) {
+      if (song.code && song.duration && !songs.has(song.code)) songs.set(song.code,song.duration);
+      if (song.code && !song.duration) incomplete=true;
+    }
+  }
+  if (songs.size) {
+    const [keys,bytes,updates]=await Promise.all([fingerprints([...songs.keys()],signal),index(),catalog()]);
+    const gaps:Gap[]=[], proposals=new Map<string,{isrc:string;duration_ms:number}>();
+    for (const [isrc,duration_ms] of songs) {
+      const {gap}=resolveRecording(bytes,isrc,keys.get(isrc),updates);
+      if (gap) {
+        gaps.push(gap);
+        proposals.set(gap.key,{isrc,duration_ms});
+      }
+    }
+    if (!signal.aborted && identity()?.owner===owner) await queueResearch(gaps,proposals);
+  }
+  if (incomplete && !signal.aborted && identity()?.owner===owner && await proposalConsent()) await planScan(0);
 }
 
 async function scan(signal:AbortSignal, progress:(text:string)=>void, incremental:boolean, supplied?:List[]) {
@@ -207,16 +238,13 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
       if (!record) {
         const ref=keys.get(key)!;
         const {gap,hit}=resolveRecording(bytes,code,ref,updates);
-        if (gap) {
-          requests.push(gap);
-          if (song.code && song.duration && (!hit?.tags.length || hit.tempo==null || hit.ab_loudness==null || hit.onset_rate==null)) {
-            proposals.set(ref,{isrc:song.code,duration_ms:song.duration});
-          }
-        }
+        if (gap) requests.push(gap);
         const features=hit ? [hit.tempo,hit.ab_loudness,hit.onset_rate].filter(v=>v!=null).length : 0;
         record={...song,code,ref,features,labeled:!!hit?.tags.length,days:0};
         unique.set(key,record);
       }
+      if (song.code && song.duration && (record.features<3 || !record.labeled) && !proposals.has(record.ref))
+        proposals.set(record.ref,{isrc:song.code,duration_ms:song.duration});
       local.add(record);
     }
     return {name:source.name,problem:source.problem,...summarize([...local])};
@@ -298,7 +326,7 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
   let rescan=false;
   updateLibrary=lists=>{
     if (!lists && checking) { rescan=true;return; }
-    void check(true,lists);
+    void check(!!lists,lists===true?undefined:lists);
   };
   async function check(trigger=false,supplied?:List[]) {
     if (!current() || checking || document.hidden) return;
@@ -306,9 +334,14 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
     checking=true;
     let wait=900000;
     try {
+      await restoreProposals(stop.signal);
       const due=await nextScan();
       if (!current()) return;
-      if (retryAt>Date.now()) { wait=retryAt-Date.now(); return; }
+      if (retryAt>Date.now()) {
+        wait=retryAt-Date.now();
+        notify('Pausa de Spotify · Reintento a las '+new Date(retryAt).toLocaleTimeString('es'));
+        return;
+      }
       if (!trigger && due>Date.now() && (fresh || await localLists)) {
         wait=due-Date.now();
         notify('Próxima revisión automática · '+new Date(due).toLocaleString('es'));
@@ -326,7 +359,6 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
       checking=false;
       if (rescan && current()) {
         rescan=false;
-        await planScan(0);
         schedule(500);
       } else if (canSync()) schedule(wait);
     }
