@@ -2,12 +2,13 @@
 
 ## De la biblioteca al catálogo común
 
-Al iniciar sesión, volver al primer plano o recuperar la red, DQueue
-comprueba las canciones guardadas y las listas accesibles. Agrupa avisos
-cercanos con un margen de cinco minutos. La comprobación incremental omite
+Al iniciar sesión, volver al primer plano o recuperar una red permitida, DQueue
+consulta la fecha de revisión local. Con Wi-Fi o la opción de datos móviles,
+la comprobación automática se realiza al vencer el plazo de seis horas.
+La comprobación incremental omite
 las listas completas cuyo `snapshot_id` no cambió mientras su copia siga vigente.
-Se vuelven a contar también las canciones de esas listas. La medición manual y el
-respaldo diario hacen una lectura completa. Al abrir listas también se
+Se vuelven a contar también las canciones de esas listas. La medición manual y la
+primera lectura hacen una comprobación completa. Al abrir listas también se
 detectan faltantes. El informe manual y la tarea automática comparten una sola lectura simultánea.
 Los fallos transitorios se reintentan. Una playlist sin permiso se marca
 como parcial. Los botones de medición y actualización siguen siendo opcionales.

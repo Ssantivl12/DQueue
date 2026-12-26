@@ -11,7 +11,7 @@ propuesta modifica por sí sola la cola ni las medidas musicales.
 del dispositivo pueden quedar registrados. La sincronización habitual de
 huellas continúa.
 
-[DQueue 0.11.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+[DQueue 0.12.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 
@@ -23,7 +23,7 @@ el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
 | Inicio | Escuchar favoritas, abrir una playlist o retomar la sesión desde la flecha de regreso. |
 | Perfil | Comprobar la cuenta y Spotify, activar o desactivar propuestas y cerrar sesión. |
 | Archivos locales | Elegir archivos, continuar, reemplazar la lista o quitar las copias del dispositivo. |
-| Sincronización | Consultar los eventos pendientes y el estado del catálogo y de la biblioteca. |
+| Sincronización | Elegir solo Wi-Fi o también datos móviles y consultar los pendientes. |
 | Medir cobertura | Ver el detalle de las canciones clasificadas y pendientes. |
 | Actualizaciones | Consultar la versión instalada y buscar una nueva APK. |
 | Actualizar biblioteca | Volver a consultar las playlists y reintentar el envío de cambios. En cobertura se ofrece **Repetir medición**. |
@@ -59,7 +59,15 @@ transiciones. En archivos de hasta 32 MiB que WebView puede decodificar,
 estima intensidad a partir del nivel de señal y los aumentos bruscos de
 volumen. La estimación es experimental. Puedes corregirla en **Similares**.
 La versión móvil omite los estilos del catálogo de investigación, los patrones
-por hora y el historial entre bibliotecas. Para escuchar, mantén abierta la app.
+por hora y el historial entre bibliotecas.
+
+Al reproducir un archivo, DQueue usa una sesión multimedia de Android con
+controles de pausa, reproducción, búsqueda, anterior y siguiente. Si ya
+pasaron tres segundos, Anterior vuelve al principio de la pista. La sesión
+se libera tras dos minutos de pausa. El reproductor sigue dependiendo de
+WebView y puede detenerse si Android cierra la actividad o se quita la tarea.
+Los controles de Spotify corresponden al reproductor de Spotify. Sus cambios
+externos de pista pueden diferir de la posición guardada en DQueue.
 
 ## Conectar Spotify por Internet
 
@@ -107,7 +115,7 @@ todas las pendientes o elegir las detectadas hace al menos 7 o 30 días.
 Al volver a medir se actualiza la antigüedad. La cuenta conserva en el teléfono
 una huella por pendiente y la fecha de primera detección. Las lecturas completas de cada lista dejan una copia temporal de los
 metadatos en IndexedDB por cuenta para abrirla sin repetir la consulta. Caduca
-a las 12 horas y se limpia al cerrar sesión o revisar la biblioteca. La
+a los siete días y se limpia al cerrar sesión. La
 lectura en curso se comparte con el reproductor. Una lectura parcial conserva
 los pendientes anteriores. El audio de Spotify sigue en Spotify.
 
@@ -154,8 +162,25 @@ mantener el rumbo deseado. Registrar los saltos como señal secundaria.
 
 ## Sincronización por cuenta
 
-La sincronización automática funciona mientras la app está abierta. Se activa
-al guardar acciones, al reconectar y al volver a la app. **Sincronización**
+La sincronización usa **Solo Wi-Fi** inicialmente. En **Sincronización →
+Permitir datos móviles** puedes habilitar ambas redes para esta cuenta
+en este dispositivo. Esto incluye los envíos privados, el catálogo,
+las propuestas y la lectura de las listas. Iniciar sesión, pedir una
+actualización de la APK y controlar la reproducción de Spotify son acciones
+explícitas que pueden usar datos. Configura las descargas y el streaming
+en Spotify por separado.
+
+La app guarda la última medición completa y la cola de Spotify en la base
+local. **Retomar cola** recupera la selección sin iniciar la reproducción.
+La lista guardada y las playlists con cambios se comprueban cada seis horas
+de forma automática al estar en primer plano y con una red permitida.
+Se conserva la hora de la siguiente lectura al cerrar. Sin Wi-Fi ni permiso
+para datos móviles se pueden abrir listas ya guardadas. Una lista nueva
+espera a tener la red permitida.
+
+La sincronización se pausa al ocultar la app o bloquear la pantalla. Se activa
+al guardar acciones, al reconectar y al volver a la app. Si el proceso está
+cerrado, el envío se retoma al abrir la app. **Sincronización**
 muestra los pendientes. Se envían decisiones, etiquetas, ambientes y valoraciones
 de archivos locales. No se suben audios, nombres de archivo ni playlists de
 Spotify. Las respuestas emocionales se sincronizan por cuenta. Las
