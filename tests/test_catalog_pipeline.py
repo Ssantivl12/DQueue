@@ -112,6 +112,9 @@ def test_full_catalog_roundtrip(tmp_path, monkeypatch):
         assert pipeline.run(tmp_path, offline=True)["status"] == "complete"
         result = read_features(isrcs=[VALID, AMBIGUOUS], mbids=[A, B, C], root=root)
         assert AMBIGUOUS not in result and C not in result
+        assert duckdb.sql(
+            f"SELECT isrc, mbid::VARCHAR FROM read_parquet('{root / 'ambiguous-isrc.parquet'}') ORDER BY mbid"
+        ).fetchall() == [(AMBIGUOUS, A), (AMBIGUOUS, B)]
         assert result[VALID]["tempo"] == 110 and result[A]["tags"] == []
         assert result[A]["styles"] == ["reggaeton"] and result[B]["styles"] == ["pop"]
         assert json.loads((root / "genre-research.json").read_text())["rows"]["rejected"] == 1

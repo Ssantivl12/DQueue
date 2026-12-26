@@ -5,11 +5,13 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 
 import duckdb
 
 from dqueue.catalog import catalog_root
-from dqueue.mobile_research import Review
+from dqueue.mobile_research import Decision, Review
+from scripts.research_sources import identify, load_index, save_index
 
 
 def resolve(reply, root, days, limit, offset=0, ref=None):
@@ -39,11 +41,16 @@ def resolve(reply, root, days, limit, offset=0, ref=None):
                 matches.setdefault(key, []).append(
                     {"isrc": code, "mbid": str(mbid), "title": title, "artist": artist}
                 )
+    supplemental = load_index(root, reply["namespace"])
     result = []
     for item in selected:
         key = item["key"]
         row = {k: item[k] for k in ("missing", "days", "previous")}
         choices = matches.get(key, [])
+        if item["coded"] and not choices and key in supplemental:
+            row["research"] = supplemental[key]
+            if candidate := supplemental[key]["musicbrainz"]:
+                choices = [candidate]
         result.append(
             dict(row, ref=key[:12], musicbrainz=choices[0] if len(choices) == 1 else None)
         )
@@ -55,6 +62,8 @@ def remote(profile, command, body):
         "pending",
         "history",
         "save",
+        "proposals",
+        "decide",
     }:
         raise ValueError("Perfil u operación inválidos")
     response = subprocess.run(
@@ -84,6 +93,9 @@ def main():
         "--profile", default="shared", help="Solo para investigar el archivo privado 0.5"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("identify", help="Cruza solo los pendientes compartidos")
+    commands.add_parser("proposals", help="Lista propuestas y decisiones sin publicarlas")
+    commands.add_parser("decide", help="Registra una decisión de identidad por entrada estándar")
     listing = commands.add_parser("pending")
     listing.add_argument("--days", type=int, default=0)
     listing.add_argument("--offset", type=int, default=0)
@@ -92,7 +104,17 @@ def main():
     commands.add_parser("history").add_argument("ref")
     commands.add_parser("save", help="Lee una revisión JSON de la entrada estándar")
     args = parser.parse_args()
+    if args.command in {"identify", "proposals", "decide"} and args.profile != "shared":
+        parser.error("La identificación ampliada solo admite el catálogo común")
+    if args.command == "identify":
+        root = catalog_root()
+        index = identify(remote("shared", "pending", {}), root)
+        save_index(root, index)
+        print(json.dumps(Counter(row["status"] for row in index.values())))
+        return
     body = {}
+    if args.command == "decide":
+        body = Decision.model_validate_json(sys.stdin.buffer.read()).model_dump()
     if args.command == "save":
         body = Review.model_validate_json(sys.stdin.buffer.read()).model_dump(exclude_unset=True)
     if args.command == "history":

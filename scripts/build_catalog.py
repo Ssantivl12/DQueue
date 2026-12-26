@@ -186,6 +186,16 @@ def materialize_identity(con, paths: dict[str, Path], out: Path) -> None:
             SELECT isrc, r.mbid FROM unique_isrcs JOIN recordings r USING (rid) ORDER BY isrc
         ) TO '{out / "isrc.next.parquet"}' (FORMAT PARQUET, COMPRESSION ZSTD);
         COPY (
+            WITH ambiguous AS (
+                SELECT isrc FROM codes
+                WHERE regexp_full_match(isrc, '[A-Z]{{2}}[A-Z0-9]{{3}}[0-9]{{7}}')
+                GROUP BY isrc HAVING min(rid) <> max(rid)
+            )
+            SELECT DISTINCT c.isrc, r.mbid FROM codes c
+            JOIN ambiguous USING (isrc) JOIN recordings r USING (rid)
+            ORDER BY c.isrc, r.mbid
+        ) TO '{out / "ambiguous-isrc.next.parquet"}' (FORMAT PARQUET, COMPRESSION ZSTD);
+        COPY (
             SELECT r.mbid, r.title, c.artist, r.duration_ms
             FROM recordings r LEFT JOIN credits c ON r.credit=c.id ORDER BY r.mbid
         ) TO '{out / "identity.next.parquet"}' (FORMAT PARQUET, COMPRESSION ZSTD);
@@ -194,7 +204,7 @@ def materialize_identity(con, paths: dict[str, Path], out: Path) -> None:
             ORDER BY d.mbid
         ) TO '{out / "redirects.next.parquet"}' (FORMAT PARQUET, COMPRESSION ZSTD);
     """)
-    for name in ("identity", "redirects", "isrc"):
+    for name in ("identity", "redirects", "ambiguous-isrc", "isrc"):
         (out / f"{name}.next.parquet").replace(out / f"{name}.parquet")
 
 

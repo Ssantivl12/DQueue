@@ -90,7 +90,10 @@ def run(root: Path, scope="full", offline=False, follow=False):
             if not (
                 marker.exists()
                 and marker.read_text() == release
-                and all((out / f"{n}.parquet").exists() for n in ("isrc", "redirects", "identity"))
+                and all(
+                    (out / f"{n}.parquet").exists()
+                    for n in ("isrc", "redirects", "identity", "ambiguous-isrc")
+                )
             ):
                 core.build(root, "identity")
                 marker.write_text(release)

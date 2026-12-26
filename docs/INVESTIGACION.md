@@ -48,8 +48,67 @@ uv run --locked python -m scripts.research pending --days 7 --limit 20
 
 La antigüedad del servidor empieza al recibir cada huella. Usa `--days 0` (predeterminado) para
 ver las recién llegadas y `--offset 20` para continuar. Se priorizan las que
-carecen de ánimo. Solo se muestran nombres, ISRC y MBID de MusicBrainz tras un
-cruce único con los Parquet independientes. Si falta la coincidencia, deja el caso pendiente hasta disponer de una referencia independiente.
+carecen de ánimo. Un ISRC único tiene prioridad. El índice de la APK sigue
+excluyendo los códigos que apuntan a varias grabaciones.
+
+### Ampliar la identificación en el equipo del operador
+
+`uv run --locked python -m scripts.research identify` lee las huellas
+compartidas por SSH y cruza los códigos de los archivos locales. No consulta
+un perfil ni envía las huellas a los proveedores. Guarda el resultado fuera
+de Git en `built/research-identities.json`. Repite el comando después de
+actualizar las fuentes. Si cambia la versión de MusicBrainz se ignora el
+índice anterior. `pending` muestra los candidatos y las fuentes en `research`.
+
+El proceso de catálogo genera `built/ambiguous-isrc.parquet`. Para las
+fuentes opcionales utiliza estos archivos bajo `data/catalog`.
+
+* En `raw/metadata`, [KKBOX](https://www.kaggle.com/datasets/bvmadduluri/wsdm-kkbox)
+  aporta `songs.csv` y `song_extra_info.csv`. Se omiten usuarios y escuchas.
+* En esa carpeta, los Parquet de [TalkPlayData](https://huggingface.co/datasets/talkpl-ai/TalkPlayData-Extra-Track-Metadata)
+  llevan el prefijo del conjunto, por ejemplo `TalkPlayData-Extra-Track-Metadata-`.
+  Solo se usan ISRC, nombre, artista y duración disponible para investigación local.
+* `wikidata.csv` contiene `item,isrc,mbid` de [Wikidata](https://www.wikidata.org/wiki/Wikidata:WikiProject_Music).
+  La consulta general es `SELECT ?item ?isrc ?mbid WHERE { ?item wdt:P1243 ?isrc . OPTIONAL { ?item wdt:P4404 ?mbid } }`.
+* Para otra fuente independiente autorizada usa `raw/metadata/independent.csv`
+  con `isrc,title,artist,duration_ms,source`. La fuente debe ser una URL HTTPS.
+* Las contribuciones originales de AcousticBrainz se leen desde
+  `built/submitted/*.tar.csv` con `isrc,mbid,title,artist,duration_ms`.
+  Para extraerlas de los 30 archivos verificados del catálogo completo,
+  ejecuta `uv run --locked python -m scripts.research_submissions` una vez
+  antes de `identify`. La preparación se puede reanudar por archivo.
+
+`identified` indica que hay metadatos para investigar, `code_only` que solo
+hay un código, `conflict` que las fichas difieren y `ambiguous` que la
+versión sigue abierta. Para proponer un
+MBID como `resolved`, se compara título, artista y duración con un margen
+de 1,5 segundos. Si otra versión está a 3 segundos o menos, o carece de
+duración, se exigen además dos fuentes que apunten al mismo MBID. Los
+enlaces contradictorios impiden resolverlo. Revisa las ediciones antes de
+publicar. Identificar una canción no mejora por sí solo la cobertura acústica.
+
+### Revisar propuestas del teléfono
+
+Desde 0.11, cada cuenta puede activar el envío adicional de ISRC y duración
+en Perfil. El servidor verifica la huella y conserva una propuesta por
+grabación y duración en el conjunto compartido. Si dos duraciones difieren
+se revisan por separado. No se conserva el remitente en esa tabla. La API
+móvil no devuelve propuestas, decisiones ni fuentes. La lista por SSH queda
+separada del cruce automático y de las publicaciones.
+
+```powershell
+uv run --locked python -m scripts.research proposals
+@{
+  ref = Read-Host 'Referencia de la propuesta'
+  duration_ms = [int](Read-Host 'Duración recibida en milisegundos')
+  decision = Read-Host 'accepted o rejected'
+  source = Read-Host 'URL HTTPS de la evidencia contrastada'
+} | ConvertTo-Json -Compress | uv run --locked python -m scripts.research decide
+```
+
+Una decisión revisada no se reabre con los reintentos. Incluso aceptada,
+la propuesta queda como evidencia de identidad. Para añadir medidas o
+etiquetas al catálogo se requiere la revisión independiente del apartado 3.
 
 ## 2. Investigar con Codex u otra IA externa
 
