@@ -348,6 +348,22 @@ def check(browser, api, apk):
         },
     )
 
+    def check_button(target):
+        expect(target).to_be_visible()
+        bounds, border, fill, parent = target.evaluate("""node => {
+            const style = getComputedStyle(node);
+            return [node.getBoundingClientRect().toJSON(), style.borderTopWidth, style.backgroundColor,
+              getComputedStyle(node.parentElement).backgroundColor];
+        }""")
+        assert bounds["height"] >= 48 and bounds["width"] >= 48, bounds
+        assert bounds["left"] >= 0 and bounds["right"] <= page.viewport_size["width"], bounds
+        assert float(border.removesuffix("px")) > 0 and fill != parent, (
+            target,
+            border,
+            fill,
+            parent,
+        )
+
     def navigate(label):
         button("Abrir menú").click()
         page.locator("#phone-menu").get_by_role("button", name=label, exact=True).click()
@@ -362,6 +378,7 @@ def check(browser, api, apk):
 
     expect(page.get_by_text("Spotify sin conectar", exact=True)).to_be_visible()
     navigate("Actualizaciones")
+    check_button(button("Buscar actualización"))
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
     available = 16
@@ -427,6 +444,22 @@ def check(browser, api, apk):
     navigate("Sincronización")
     expect(button("Permitir datos móviles")).to_be_visible()
     page.wait_for_function("window.diagnosticsVisible === true")
+    for width, height in [(320, 640), (412, 915), (360, 740)]:
+        page.set_viewport_size({"width": width, "height": height})
+        for label in (
+            "Actualizar biblioteca",
+            "Actualizar catálogo",
+            "Permitir datos móviles",
+            "¿Qué se envía?",
+        ):
+            check_button(button(label))
+        assert page.locator("#phone-scroll").evaluate("n => n.scrollWidth <= n.clientWidth")
+    button("¿Qué se envía?").click()
+    expect(button("¿Qué se envía?")).to_have_attribute("aria-expanded", "true")
+    button("¿Qué se envía?").click()
+    button("Actualizar catálogo").focus()
+    page.keyboard.press("Shift+Tab")
+    expect(button("Actualizar biblioteca")).to_be_focused()
     button("Actualizar catálogo").click()
     expect(page.get_by_text("Esperando Wi-Fi · Se actualizará automáticamente")).to_be_visible()
     button("Actualizar biblioteca").click()
@@ -447,6 +480,19 @@ def check(browser, api, apk):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "connected.png")
     button("Abrir menú").click()
     expect(page.locator("#phone-menu")).to_be_visible()
+    page.locator("#close-menu").click(trial=True)
+    expect(
+        page.locator("#phone-menu").get_by_role("button", name="Inicio", exact=True)
+    ).to_have_attribute("aria-current", "page")
+    for label in (
+        "Inicio",
+        "Perfil",
+        "Archivos locales",
+        "Sincronización",
+        "Medir cobertura",
+        "Actualizaciones",
+    ):
+        check_button(page.locator("#phone-menu").get_by_role("button", name=label, exact=True))
     if os.getenv("DQUEUE_SHOTS"):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "drawer.png", animations="disabled")
     assert page.evaluate("window.dqueueBack()")
@@ -580,9 +626,10 @@ def check(browser, api, apk):
     ):
         button("Activar propuestas").click()
     expect(button("Desactivar propuestas")).to_be_enabled()
+    check_button(button("Desactivar propuestas"))
     assert not page.evaluate("window.diagnosticsVisible")
     if os.getenv("DQUEUE_SHOTS"):
-        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "profile13.png")
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "profile.png")
     button("Volver").click()
     button("Ver Spotify").click()
     button("Viaje").click()
@@ -635,7 +682,7 @@ def check(browser, api, apk):
     expect(page.get_by_text("Última consulta ·", exact=False)).to_be_visible()
     expect(page.get_by_text("Catálogo al día · revisión 0")).to_be_visible(timeout=30000)
     if os.getenv("DQUEUE_SHOTS"):
-        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "sync13.png")
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "sync.png")
     assert len(list(folder.glob("spotify-*.sqlite3"))) == 1
     assert any(
         t["complete"]
@@ -695,9 +742,15 @@ def check(browser, api, apk):
     assert len(playback) == 4
     button("Similares").click()
     expect(page.get_by_text("Valencia 80 · Activación 60")).to_be_visible()
+    check_button(button("Cómo me hace sentir"))
     page.context.set_offline(True)
     button("Cómo me hace sentir").click()
+    page.set_viewport_size({"width": 320, "height": 640})
+    for label in ("Valencia 1", "Valencia 5", "Activación 5"):
+        check_button(button(label))
+    page.set_viewport_size({"width": 360, "height": 740})
     button("Valencia 1").click()
+    expect(button("Valencia 1")).to_have_attribute("aria-pressed", "true")
     button("Activación 5").click()
     button("Tristeza").click()
     button("Guardar sensación").click()
@@ -751,6 +804,7 @@ def check(browser, api, apk):
     expect(page.get_by_text("Etiqueta personal guardada", exact=False)).to_be_visible()
     button("Cerrar").click()
     button("Mi sesión").click()
+    check_button(button("Satisfacción 5"))
     button("Satisfacción 5").click()
     button("Esfuerzo 1").click()
     button("Guardar valoración").click()
@@ -759,6 +813,13 @@ def check(browser, api, apk):
     navigate("Perfil")
     expect(page.get_by_text("Sin conexión · Cuenta guardada")).to_be_visible()
     navigate("Archivos locales")
+    check_button(button("Quitar copias"))
+    button("Quitar copias").click()
+    check_button(button("Confirmar borrado"))
+    button("Cancelar").click()
+    expect(button("Confirmar borrado")).to_have_count(0)
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "files.png")
     button("Continuar").click()
     expect(button("Reproducir Local")).to_contain_text("Ya pasó")
     button("Reproducir").first.click()

@@ -18,6 +18,9 @@ el motor de cola y un índice musical compacto van dentro de la APK.
 
 Toca el logo para volver al inicio sin perder la cola. Pulsa ☰ para abrir
 el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
+La marca de verificación indica la sección abierta. Las acciones principales
+van en naranja y las secundarias en azul con borde. En **Archivos locales**
+puedes cancelar antes de confirmar que quieres quitar las copias.
 
 | Opción | Para qué sirve |
 | --- | --- |
@@ -221,10 +224,23 @@ copias anteriores quedan separadas. Vuelve a elegir los originales tras entrar.
 
 | Síntoma | Qué comprobar |
 | --- | --- |
-| El navegador terminó y sigue apareciendo **Esperando a Spotify** | Vuelve a DQueue desde el enlace de retorno. Comprueba el nombre de cuenta y la hora de lectura en Inicio antes de repetir el acceso. |
+| El navegador terminó y sigue apareciendo **Esperando a Spotify** | Vuelve a DQueue desde el enlace de retorno. Comprueba el estado de Spotify en Perfil antes de repetir el acceso. |
+| Las propuestas siguen en cero | Comprueba en Perfil que estén activadas. En Sincronización revisa la red y la lectura de la biblioteca. Deja DQueue abierta con una red permitida. Una canción pendiente necesita ISRC y duración para generar una propuesta. |
 | La cola cambia y no suena nada | Para Spotify, abre su reproductor, activa un dispositivo y comprueba la red. Para archivos locales, mantén DQueue abierto y prueba una copia legible. |
 | El informe figura como parcial | Revisa las listas sin permiso. Si se alcanzó el límite de consultas, deja que se reintente antes de repetir el escaneo. |
 | Los porcentajes siguen iguales tras una revisión | Vuelve al primer plano con red y repite la medición. Una etiqueta y un tempo se cuentan por separado. |
 | Android rechaza la actualización | Descarga la versión vigente y comprueba su firma y versión. Evita desinstalar si tienes copias o eventos pendientes. |
 
 Consulta [cómo llegan las correcciones](INVESTIGACION.md) y [cómo se firma la APK](OPERACION.md).
+
+## Comprobación de los menús en 0.12.1
+
+La revisión sigue las guías de Android sobre [botones](https://developer.android.com/develop/ui/compose/components/button),
+[menú lateral](https://developer.android.com/develop/ui/compose/components/drawer)
+y [accesibilidad](https://developer.android.com/guide/topics/ui/accessibility/apps).
+[La prueba de la APK](../scripts/check_apk.py) usa Chrome con los recursos
+empaquetados y simula Spotify, el puente nativo y la red. Recorre el menú a
+360 × 740 y comprueba Sincronización también a 320 × 640 y 412 × 915.
+Revisa los botones, el foco con teclado, los desplegables y la cancelación
+del borrado. Queda por validar en un teléfono físico el efecto del bloqueo
+de capturas, la lectura con TalkBack y el tamaño de fuente del sistema.
