@@ -2,8 +2,9 @@
 
 En **Perfil → Activar propuestas** puedes permitir que este teléfono envíe
 el ISRC y la duración en milisegundos de grabaciones pendientes. La opción
-empieza desactivada en cada cuenta. Al activarla se solicita una lectura
-completa, también para las huellas ya sincronizadas. El código permite
+empieza desactivada en cada cuenta. La app busca primero en las listas
+guardadas, incluso si ya envió las huellas. Si faltan listas o duraciones
+antiguas, solicita una lectura completa con la red permitida. El código permite
 identificar la grabación. El servidor autentica el envío, omite la cuenta
 en la tabla de propuestas y reserva la revisión al operador. Ninguna
 propuesta modifica por sí sola la cola ni las medidas musicales.
@@ -11,7 +12,7 @@ propuesta modifica por sí sola la cola ni las medidas musicales.
 del dispositivo pueden quedar registrados. La sincronización habitual de
 huellas continúa.
 
-[DQueue 0.12.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+[DQueue 0.12.1](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 
@@ -23,10 +24,24 @@ el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
 | Inicio | Escuchar favoritas, abrir una playlist o retomar la sesión desde la flecha de regreso. |
 | Perfil | Comprobar la cuenta y Spotify, activar o desactivar propuestas y cerrar sesión. |
 | Archivos locales | Elegir archivos, continuar, reemplazar la lista o quitar las copias del dispositivo. |
-| Sincronización | Elegir solo Wi-Fi o también datos móviles y consultar los pendientes. |
+| Sincronización | Actualizar la biblioteca o el catálogo, elegir la red y consultar los pendientes. |
 | Medir cobertura | Ver el detalle de las canciones clasificadas y pendientes. |
 | Actualizaciones | Consultar la versión instalada y buscar una nueva APK. |
-| Actualizar biblioteca | Volver a consultar las playlists y reintentar el envío de cambios. En cobertura se ofrece **Repetir medición**. |
+
+En **Sincronización**, **Actualizar biblioteca** revisa las guardadas y las
+playlists de Spotify y reutiliza las listas sin cambios. **Actualizar catálogo**
+consulta las correcciones de datos musicales y reintenta los envíos pendientes.
+Al terminar verás la revisión y la hora de la última consulta de esta sesión.
+Si falta la red permitida, la app espera a recuperarla.
+
+**Propuestas de identificación** muestra cuántas grabaciones de este dispositivo
+tienen acuse de recibo y cuántas quedan por enviar. El teléfono envía lotes
+de hasta 200 cuando hay propuestas. El servidor deduplica por grabación y
+duración. Recibir una propuesta solo la deja disponible para revisión manual.
+
+Puedes hacer capturas en **Sincronización** y **Actualizaciones** sin menús
+ni avisos superpuestos. DQueue oculta los nombres de las listas durante la
+lectura en esta vista y protege las demás pantallas contra capturas.
 
 **Actualizar con un gesto.** En Inicio, la biblioteca o la lista de pistas,
 arrastra hacia abajo desde el borde superior de la lista. Suelta cuando el
