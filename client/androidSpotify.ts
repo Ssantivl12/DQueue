@@ -21,7 +21,7 @@ if (inApk) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.10.0';
+export const version = '0.11.0';
 export const website = 'https://dqueue.salguerosantiago.dev/';
 export const takeLogin = () => vault.takeLogin();
 export function waitingForLogin() {
@@ -40,7 +40,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>12 ? info.version : version;
+    return info.code>13 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -151,7 +151,7 @@ export function disconnect() {
 }
 
 export const upload = (owner:string,events:unknown[]) => relay(owner,'events',{events});
-export const research = (owner:string,after:number,gaps:unknown[]) => relay(owner,'research',{pool:'recordings-v1',emotion:true,after,gaps});
+export const research = (owner:string,after:number,gaps:unknown[],valid:()=>boolean) => relay(owner,'research',{pool:'recordings-v1',emotion:true,after,gaps},valid);
 export const feelings = (owner:string,after:number,observations:unknown[],coverage?:object) => relay(owner,'feelings',{after,observations,coverage});
 
 export function subscribe(owner:string, wake:()=>void) {
@@ -215,11 +215,11 @@ export function subscribe(owner:string, wake:()=>void) {
   };
 }
 
-async function relay(owner:string, endpoint:string, body:object) {
+async function relay(owner:string, endpoint:string, body:object,valid=()=>true) {
   for (let i=0;i<2;i++) {
     if (active?.owner!==owner || closed) throw new Error('Sesión cerrada.');
     const current = await session();
-    if (closed || active?.owner!==owner) throw new Error('Sesión cerrada.');
+    if (closed || active?.owner!==owner || !valid()) throw new Error('Envío cancelado.');
     const response = await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json',
       Authorization:'Bearer '+current.sync},body:JSON.stringify(body)});
     if (response.status===401 && !i) {

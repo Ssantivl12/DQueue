@@ -1,6 +1,17 @@
 # DQueue para Android
 
-[DQueue 0.10.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+En **Perfil → Activar propuestas** puedes permitir que este teléfono envíe
+el ISRC y la duración en milisegundos de grabaciones pendientes. La opción
+empieza desactivada en cada cuenta. Al activarla se solicita una lectura
+completa, también para las huellas ya sincronizadas. El código permite
+identificar la grabación. El servidor autentica el envío, omite la cuenta
+en la tabla de propuestas y reserva la revisión al operador. Ninguna
+propuesta modifica por sí sola la cola ni las medidas musicales.
+**Desactivar propuestas** cancela los envíos pendientes. Los que ya salieron
+del dispositivo pueden quedar registrados. La sincronización habitual de
+huellas continúa.
+
+[DQueue 0.11.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 
@@ -10,7 +21,7 @@ el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
 | Opción | Para qué sirve |
 | --- | --- |
 | Inicio | Escuchar favoritas, abrir una playlist o retomar la sesión desde la flecha de regreso. |
-| Perfil | Comprobar la cuenta, el estado de Spotify, las listas disponibles y cerrar sesión. |
+| Perfil | Comprobar la cuenta y Spotify, activar o desactivar propuestas y cerrar sesión. |
 | Archivos locales | Elegir archivos, continuar, reemplazar la lista o quitar las copias del dispositivo. |
 | Sincronización | Consultar los eventos pendientes y el estado del catálogo y de la biblioteca. |
 | Medir cobertura | Ver el detalle de las canciones clasificadas y pendientes. |

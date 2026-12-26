@@ -174,20 +174,46 @@ let wakeResearch:(()=>void)|undefined;
 export function syncCatalog() { wakeResearch?.(); }
 export function refreshSync() { syncCatalog(); schedule(50); }
 
-export async function queueResearch(gaps:Gap[]) {
+type Suggestion={isrc:string;duration_ms:number};
+let consentVersion=0;
+
+export async function proposalConsent() {
+  return (await read((await db()).transaction('state').objectStore('state').get('send-proposals')))===true;
+}
+
+export async function setProposalConsent(enabled:boolean) {
+  consentVersion++;
+  const tx=(await db()).transaction('state','readwrite');
+  const state=tx.objectStore('state');
+  state.put(enabled,'send-proposals');
+  if (enabled) state.put(0,'next-scan');
+  else state.delete('queued-proposals');
+  await done(tx);
+  consentVersion++;
+  syncCatalog();
+}
+
+export async function queueResearch(gaps:Gap[],suggestions?:Map<string,Suggestion>) {
   if (!gaps.length) return;
   const tx=(await db()).transaction(['state','shared-outbox'],'readwrite');
   const state=tx.objectStore('state');
   const known:Map<string,number>=(await read(state.get('shared-known'))) ?? new Map();
+  const enabled=suggestions?.size && await read(state.get('send-proposals'))===true;
+  const queued:Map<string,Suggestion>=(enabled && await read(state.get('queued-proposals'))) || new Map();
+  const sent:Map<string,number>=(enabled && await read(state.get('sent-proposals'))) || new Map();
   let added=false;
   for (const gap of gaps) {
     const mask=(known.get(gap.key) ?? 0) | gap.missing;
-    if (known.get(gap.key)===mask) continue;
+    const proposal=enabled && suggestions?.get(gap.key);
+    if (proposal && sent.get(gap.key)!==proposal.duration_ms && queued.get(gap.key)?.duration_ms!==proposal.duration_ms)
+      queued.set(gap.key,proposal);
+    else if (known.get(gap.key)===mask) continue;
     tx.objectStore('shared-outbox').put({...gap,missing:mask},gap.key);
     known.set(gap.key,mask);
     added=true;
   }
   if (added) state.put(known,'shared-known');
+  if (added && enabled) state.put(queued,'queued-proposals');
   await done(tx);
   if (added) syncCatalog();
 }
@@ -226,11 +252,15 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
       try { await syncFeelings(store,owner,current,changed); } catch { failed=true; }
       while (current()) {
         const tx=store.transaction(['state','shared-outbox']);
-        const [cursor,gaps]=await Promise.all([read(tx.objectStore('state').get('emotion-revision')),
+        const version=consentVersion;
+        const [cursor,enabled,queued,gaps]=await Promise.all([read(tx.objectStore('state').get('emotion-revision')),
+          read(tx.objectStore('state').get('send-proposals')),
+          read<Map<string,Suggestion>|undefined>(tx.objectStore('state').get('queued-proposals')),
           read<Gap[]>(tx.objectStore('shared-outbox').getAll(undefined,1000))]);
         if (gaps.length) notify('Enviando pendientes…');
         let after=cursor ?? 0;
-        const reply=await mobile.research(owner,after,gaps);
+        const batch=gaps.map(gap=>({...gap,proposal:enabled===true ? queued?.get(gap.key) : undefined}));
+        const reply=await mobile.research(owner,after,batch,()=>current() && version===consentVersion);
         if (!current()) return;
         if (reply?.accepted!==gaps.length || !Array.isArray(reply.changes) || reply.changes.length>500 ||
             typeof reply.more!=='boolean' || (reply.more && !reply.changes.length)) throw new Error();
@@ -246,9 +276,22 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
             else write.objectStore('shared-catalog').delete(change.key);
           }
           const outbox=write.objectStore('shared-outbox');
-          for (const gap of gaps) {
+          const state=write.objectStore('state');
+          const pending:Map<string,Suggestion>=(await read(state.get('queued-proposals'))) ?? new Map();
+          const sent:Map<string,number>=(await read(state.get('sent-proposals'))) ?? new Map();
+          for (const gap of batch) {
+            if (pending.has(gap.key)) {
+              if (pending.get(gap.key)?.duration_ms!==gap.proposal?.duration_ms) continue;
+              pending.delete(gap.key);
+              sent.set(gap.key,gap.proposal!.duration_ms);
+            }
             const check=outbox.get(gap.key);
             check.onsuccess=()=>{ if (check.result?.missing===gap.missing) outbox.delete(gap.key); };
+          }
+          if (batch.some(g=>g.proposal)) {
+            if (pending.size) state.put(pending,'queued-proposals');
+            else state.delete('queued-proposals');
+            state.put(sent,'sent-proposals');
           }
           write.objectStore('state').put(after,'emotion-revision');
           await done(write);

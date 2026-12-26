@@ -2,7 +2,7 @@ import {identity, scanPage, SpotifyError} from './androidSpotify';
 import {fingerprints, index, normalizeISRC, resolveRecording, type Gap} from './phoneQueue';
 import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts} from './phoneStore';
 
-type Song = {id:string; code:string|null; name:string;title:string;artist:string;uri:string|null};
+type Song = {id:string; code:string|null; name:string;title:string;artist:string;uri:string|null; duration?:number};
 type Source = {id:string; name:string; songs:Song[]; snapshot?:string; problem?:string};
 type Recording = Song & {features:number; labeled:boolean; days:number; ref:string};
 export type Report = Awaited<ReturnType<typeof scan>>;
@@ -52,7 +52,7 @@ type List={id:string;name:string;snapshot?:string};
 const pending=new Map<string,{result:Promise<Batch>;listeners:Set<(text:string)=>void>}>();
 export const recentLists=()=>cached<List[]>('lists');
 let notifyLists:((lists:List[])=>void)|undefined;
-export let updateLibrary:((lists:List[])=>void)|undefined;
+export let updateLibrary:((lists?:List[])=>void)|undefined;
 
 async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,progress:(s:string)=>void) {
   const owner=identity()?.owner;
@@ -73,7 +73,8 @@ async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,
     const title=String(t.name || 'Sin título').slice(0,300);
     const artist=t.artists?.map((a:{name:string})=>a.name).join(', ').slice(0,300) || '';
     const uri=t.is_playable!==false && /^spotify:track:[a-zA-Z0-9]{22}$/.test(t.uri) ? t.uri : null;
-    batch.songs.push({id:track,code,title,artist,uri,name:title+(artist?' · '+artist:'')});
+    const duration=Number.isSafeInteger(t.duration_ms) && t.duration_ms>0 && t.duration_ms<=86400000 ? t.duration_ms : undefined;
+    batch.songs.push({id:track,code,title,artist,uri,duration,name:title+(artist?' · '+artist:'')});
   },s=>listeners.forEach(fn=>fn(s))).then(async problem=>{
     if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
     batch.problem=problem;
@@ -193,6 +194,7 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
   const updates=await catalog();
   const keys=await fingerprints(sources.flatMap(s=>s.songs.map(t=>t.code ?? codes.get(t.id) ?? t.id)),signal);
   const requests:Gap[]=[];
+  const proposals=new Map<string,{isrc:string;duration_ms:number}>();
   const unique=new Map<string,Recording>();
   const breakdown=sources.map(source=>{
     const local=new Set<Recording>();
@@ -203,7 +205,12 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
       if (!record) {
         const ref=keys.get(key)!;
         const {gap,hit}=resolveRecording(bytes,code,ref,updates);
-        if (gap) requests.push(gap);
+        if (gap) {
+          requests.push(gap);
+          if (song.code && song.duration && (!hit?.tags.length || hit.tempo==null || hit.ab_loudness==null || hit.onset_rate==null)) {
+            proposals.set(ref,{isrc:song.code,duration_ms:song.duration});
+          }
+        }
         const features=hit ? [hit.tempo,hit.ab_loudness,hit.onset_rate].filter(v=>v!=null).length : 0;
         record={...song,code,ref,features,labeled:!!hit?.tags.length,days:0};
         unique.set(key,record);
@@ -225,7 +232,7 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
       const totals=summarize(songs);
       const read=breakdown.slice(1).filter(row=>!row.problem).length;
       await saveCounts({...totals,duplicates:occurrences-songs.length,skipped,lists:lists.size,read,complete,measured:Date.now()});
-      await queueResearch(requests);
+      await queueResearch(requests,proposals);
     }
     catch { warning+=' No se pudieron guardar los pendientes para sincronizar.'; }
   }
@@ -281,7 +288,11 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
     clearTimeout(timer);
     if (!document.hidden && navigator.onLine) timer=setTimeout(()=>check(true),250);
   }
-  updateLibrary=lists=>{void check(true,lists);};
+  let rescan=false;
+  updateLibrary=lists=>{
+    if (!lists && checking) { rescan=true;return; }
+    void check(true,lists);
+  };
   async function check(trigger=false,supplied?:List[]) {
     if (!current() || checking || document.hidden) return;
     if (!navigator.onLine) { notify('Biblioteca pendiente de conexión'); return; }
@@ -307,7 +318,11 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
       if (current()) notify('Revisión pendiente · reintento automático');
     } finally {
       checking=false;
-      schedule(wait);
+      if (rescan && current()) {
+        rescan=false;
+        await planScan(0);
+        schedule(500);
+      } else schedule(wait);
     }
   }
   window.addEventListener('online',wake);

@@ -37,6 +37,7 @@ def check(browser, api, apk):
     auth = {}
     retries = []
     gaps_sent = []
+    proposed = []
     streams = []
     totals = []
     sources_read = []
@@ -45,7 +46,7 @@ def check(browser, api, apk):
     playlist_reads = []
     version = "C-v1"
     scanning = ""
-    available = 12
+    available = 13
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -69,7 +70,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.10.0" if available == 12 else "0.11.0"},
+                    json={"code": available, "version": "0.11.0" if available == 13 else "0.12.0"},
                     headers=cors,
                 )
             assert url.path in {
@@ -131,10 +132,17 @@ def check(browser, api, apk):
                     and batch["emotion"] is True
                     and batch["pool"] == "recordings-v1"
                 )
-                assert all(set(g) == {"key", "coded", "missing"} for g in batch["gaps"])
+                for gap in batch["gaps"]:
+                    if "proposal" in gap:
+                        assert gap.pop("proposal") == {
+                            "isrc": "ZZZZZ9999999",
+                            "duration_ms": 213000,
+                        }
+                        proposed.append(gap["key"])
+                    assert set(gap) == {"key", "coded", "missing"}
                 assert not any(
                     t in request.post_data
-                    for t in ("spotify", "Inicio", "Viaje", "AAA201704195", "ZZZZZ9999999")
+                    for t in ("spotify", "Inicio", "Viaje", "AAA201704195", "Sin datos")
                 )
                 if batch["gaps"]:
                     gaps_sent.append(batch["gaps"])
@@ -207,6 +215,7 @@ def check(browser, api, apk):
                         {
                             "track": {
                                 "name": title,
+                                "duration_ms": 213000,
                                 "type": "track",
                                 "uri": TRACK[:-1] + suffix,
                                 "external_ids": {"isrc": code},
@@ -346,12 +355,12 @@ def check(browser, api, apk):
     navigate("Actualizaciones")
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 13
+    available = 14
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 12
+    available = 13
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -376,6 +385,11 @@ def check(browser, api, apk):
         navigate("Perfil")
         expect(page.get_by_text("Spotify conectado", exact=True)).to_be_visible()
         expect(page.get_by_text("Mismo nombre", exact=False)).to_be_visible()
+        expect(
+            button(
+                "Desactivar propuestas" if account == "alice" and proposed else "Activar propuestas"
+            )
+        ).to_be_enabled()
         button("Volver").click()
         assert not page.evaluate("window.DQueueVault.takeLogin()")
         assert page.url == HOME
@@ -519,6 +533,14 @@ def check(browser, api, apk):
     button("Iniciar medición").click()
     expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
     button("Volver").click()
+    assert not proposed
+    navigate("Perfil")
+    with page.expect_response(
+        lambda r: r.url.endswith("/research") and bool(proposed), timeout=60000
+    ):
+        button("Activar propuestas").click()
+    expect(button("Desactivar propuestas")).to_be_enabled()
+    button("Volver").click()
     button("Ver Spotify").click()
     button("Viaje").click()
     expect(page.get_by_text("2 con etiquetas · 1 por clasificar")).to_be_visible(timeout=20000)
@@ -575,6 +597,16 @@ def check(browser, api, apk):
     )
     case = operate(folder, profile, "pending", {})
     key = hashlib.sha256((case["namespace"] + "|ZZZZZ9999999").encode()).hexdigest()
+    assert proposed == [key]
+    assert operate(folder, profile, "proposals", {}) == [
+        {
+            "ref": key[:12],
+            "isrc": "ZZZZZ9999999",
+            "duration_ms": 213000,
+            "status": "pending",
+            "source": None,
+        }
+    ]
     assert sum(item["key"] == key for item in case["items"]) == 1 and len(case["items"]) >= 10004
     assert gaps_sent[0] == gaps_sent[1]
     operate(
@@ -734,6 +766,11 @@ def check(browser, api, apk):
     button("Cerrar sesión").click()
     expect(button("Conectar Spotify")).to_be_visible()
     login("alice")
+    navigate("Perfil")
+    button("Desactivar propuestas").click()
+    expect(button("Activar propuestas")).to_be_enabled()
+    assert proposed == [key]
+    button("Volver").click()
     button("Canciones que te gustan").click()
     expect(button("Reproducir Sin datos")).to_be_visible(timeout=60000)
     button("Reproducir Sin datos").click()

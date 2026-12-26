@@ -465,6 +465,7 @@ export default function App() {
   const [libraryStatus,setLibraryStatus]=useState('Buscando playlists…');
   const [catalogVersion,setCatalogVersion]=useState(0);
   const [research,setResearch]=useState('Comprobando catálogo…');
+  const [proposals,setProposals]=useState<boolean>();
   const [syncState,setSyncState] = useState('Comprobando…');
   const positionKey = inApk ? 'position-'+account?.owner : POSITION_KEY;
   const [pending,setPending] = useState(0);
@@ -577,6 +578,9 @@ export default function App() {
   useEffect(() => {
     if (!inApk || !account) return;
     let mounted=true;
+    setProposals(undefined);
+    phone.proposalConsent().then(value=>{if (mounted) setProposals(value);})
+      .catch(()=>{if (mounted) setMessage('No se pudo leer la preferencia de investigación.');});
     phone.resume().then(saved=>{if (mounted) setHasLocal(!!saved);})
       .catch(()=>{if (mounted) setMessage('No se pudo abrir la biblioteca local.');});
     const stop=phone.watchSync((n,status)=>{setPending(n);setSyncState(status);});
@@ -1250,6 +1254,16 @@ export default function App() {
       {connectionInfo}
       <Text style={s.hint}>Tus valoraciones y tus archivos locales pertenecen a esta cuenta. Para cambiar de cuenta, cierra sesión y elige la otra en Spotify.</Text>
       {button('Cerrar sesión',()=>void run(signOut),{icon:'log-out',disabled:busy})}
+      <Text style={s.trackTitle}>Propuestas de identificación</Text>
+      <Text style={s.hint}>Si lo activas, enviaremos el código ISRC y la duración de canciones pendientes para revisión manual. El código permite identificar la canción. No se incluyen tu cuenta, listas ni valoraciones.</Text>
+      <Text style={s.hint}>Solo afecta a esta cuenta en este teléfono. Al desactivar se cancelan los envíos pendientes. Las propuestas ya enviadas se conservan sin asociarlas a tu cuenta.</Text>
+      {button(proposals ? 'Desactivar propuestas' : 'Activar propuestas',()=>void run(async()=>{
+        const enabled=!proposals;
+        await phone.setProposalConsent(enabled);
+        setProposals(enabled);
+        if (enabled) updateLibrary?.();
+      }),{icon:proposals?'check-square':'square',disabled:busy || proposals===undefined})}
+      <Text style={s.secondary}>{proposals===undefined?'Consultando preferencia…':proposals?'Activadas · Requieren revisión':'Desactivadas'}</Text>
     </View>}
     {panel==='updates' && versionPanel}
     {panel === 'sync' && account && <View style={s.box}>
