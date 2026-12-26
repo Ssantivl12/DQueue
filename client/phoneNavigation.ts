@@ -8,6 +8,64 @@ declare global {
 const slop=12;
 const threshold=144;
 
+export function bindDrawerSwipe(sheet:HTMLElement,close:()=>void) {
+  const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
+  let origin:Touch|undefined, dragging=false, closing=false;
+  let width=0;
+  function settle(dismiss:boolean) {
+    origin=undefined;
+    if (!dragging) return;
+    dragging=false;
+    closing=dismiss;
+    const from=sheet.style.transform;
+    sheet.style.transform=dismiss?'translateX(-100%)':'';
+    const animation=!reduced.matches && sheet.animate?.(
+      [{transform:from},{transform:sheet.style.transform || 'translateX(0)'}],
+      {duration:150,easing:'ease-out'});
+    if (dismiss) {
+      if (animation) animation.onfinish=close;
+      else close();
+    }
+  }
+  function start(e:TouchEvent) {
+    if (closing) return;
+    if (e.touches.length!==1) return settle(false);
+    origin=e.touches[0];
+    width=sheet.offsetWidth;
+  }
+  function move(e:TouchEvent) {
+    if (!origin) return;
+    const finger=e.touches[0];
+    if (e.touches.length!==1 || finger.identifier!==origin.identifier || !e.cancelable) return settle(false);
+    const left=origin.clientX-finger.clientX, vertical=Math.abs(finger.clientY-origin.clientY);
+    if (!dragging) {
+      if (Math.max(Math.abs(left),vertical)<slop) return;
+      if (left<=vertical*1.25) {origin=undefined;return;}
+      dragging=true;
+      sheet.getAnimations?.().forEach(animation=>animation.cancel());
+    }
+    e.preventDefault();
+    sheet.style.transform='translateX(-'+Math.max(0,Math.min(width,left))+'px)';
+  }
+  function end(e:TouchEvent) {
+    if (!origin) return;
+    const finger=e.changedTouches[0];
+    if (dragging && e.cancelable) e.preventDefault();
+    settle(finger?.identifier===origin.identifier && origin.clientX-finger.clientX>=width/4);
+  }
+  const cancel=()=>settle(false);
+  sheet.addEventListener('touchstart',start,{capture:true,passive:true});
+  sheet.addEventListener('touchmove',move,{capture:true,passive:false});
+  sheet.addEventListener('touchend',end,{capture:true,passive:false});
+  sheet.addEventListener('touchcancel',cancel,true);
+  return ()=>{
+    sheet.removeEventListener('touchstart',start,true);
+    sheet.removeEventListener('touchmove',move,true);
+    sheet.removeEventListener('touchend',end,true);
+    sheet.removeEventListener('touchcancel',cancel,true);
+  };
+}
+
 export function usePhoneNavigation(refresh:()=>void,back:()=>boolean,busy:boolean) {
   const [pull,setPull]=useState(0);
   const latest=useRef({refresh,back,busy});
@@ -50,6 +108,7 @@ export function usePhoneNavigation(refresh:()=>void,back:()=>boolean,busy:boolea
       [role="button"]:focus-visible, input:focus-visible {outline:3px solid #5ae4fa;outline-offset:-3px}
       [role="button"] {touch-action:manipulation}
       #phone-menu {overscroll-behavior:contain}
+      #phone-menu, #phone-menu * {touch-action:pan-y pinch-zoom}
     `;
     document.head.appendChild(styles);
     window.dqueueBack=()=>{cancel();return latest.current.back();};

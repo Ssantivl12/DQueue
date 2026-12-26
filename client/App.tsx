@@ -8,7 +8,8 @@ import { StatusBar } from 'expo-status-bar';
 import Feather from '@expo/vector-icons/Feather';
 import * as mobile from './androidSpotify';
 import { inApk } from './androidSpotify';
-import {usePhoneNavigation} from './phoneNavigation';
+import {bindDrawerSwipe,usePhoneNavigation} from './phoneNavigation';
+import {ArtEditor,PlaylistArt} from './playlistArt';
 import * as phone from './phoneStore';
 import {measureLibrary, watchLibrary, updateLibrary, openMusic, type Report} from './libraryCoverage';
 import {feelings,type Choice as FeelingChoice,type Dimensions,type Profile} from './emotion';
@@ -37,6 +38,7 @@ type Neighbors = {
 };
 type Connection = {enabled: boolean; connected: boolean};
 type Choice = {id: string; name: string;snapshot?:string};
+const favorites:Choice={id:'saved',name:'Mis me gusta'};
 type CatalogStatus = {
   pipeline?: {stage:string; status:string; scope:string};
   downloads?: {bytes:number; total:number; complete:number; files:number};
@@ -159,9 +161,9 @@ function Details({title,text}:{title:string;text:string}) {
   const [open,setOpen]=useState(false);
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={title} aria-expanded={open} onPress={()=>setOpen(!open)}
-      style={({pressed})=>[s.syncLine,s.panelButton,pressed && s.pressed]}>
-      <Text style={[s.trackTitle,s.flex]}>{title}</Text>
-      <Feather name={open?'chevron-up':'chevron-down'} size={18} color={ink}/>
+      style={({pressed})=>[s.syncLine,s.disclosure,pressed && s.pressed]}>
+      <Text style={[s.trackTitle,s.flex,s.activeText]}>{title}</Text>
+      <Feather name={open?'chevron-up':'chevron-down'} size={18} color={aqua}/>
     </Pressable>
     {open && <Text style={s.hint}>{text}</Text>}
   </>;
@@ -502,6 +504,17 @@ export default function App() {
   const [input, setInput] = useState('');
   const [connection, setConnection] = useState<Connection>();
   const [choices, setChoices] = useState<Choice[]>();
+  const [art,setArt]=useState(new Map<string,number>());
+  const [editingArt,setEditingArt]=useState<Choice>();
+  const shelfLists=useMemo(()=>[favorites,...(choices ?? [])],[choices]);
+  useEffect(()=>{
+    if (!inApk || !account) return;
+    let current=true;
+    phone.playlistArt(shelfLists.map(list=>list.id))
+      .then(value=>{if(current) setArt(value);})
+      .catch(()=>{if(current) setMessage('No se pudieron cargar los diseños de tus playlists.');});
+    return ()=>{current=false;};
+  },[account,shelfLists]);
   const [combineSpotify, setCombineSpotify] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [usePeriod, setUsePeriod] = useState(() =>
@@ -662,6 +675,7 @@ export default function App() {
     setSession(undefined);
     setConnection(undefined);
     setChoices(undefined);
+    setArt(new Map());setEditingArt(undefined);
     setAccount(undefined);
     setHasLocal(false);
     setPanel('phone');
@@ -680,6 +694,7 @@ export default function App() {
     toTop();
   }
   function goBack() {
+    if (editingArt) {setEditingArt(undefined);return true;}
     if (drawer) {setDrawer(false);return true;}
     if (showGraph) {setShowGraph(false);return true;}
     if (showSummary) {setShowSummary(false);return true;}
@@ -721,17 +736,19 @@ export default function App() {
     });
   }
   const canPull=!!account && (panel==='phone' || panel==='spotify' || panel==='coverage' || (!panel && !showQueue));
-  const pull=usePhoneNavigation(refresh,goBack,!canPull || busy || showGraph || showSummary || drawer);
+  const pull=usePhoneNavigation(refresh,goBack,!canPull || busy || showGraph || showSummary || drawer || !!editingArt);
 
   useEffect(()=>{
     if (!drawer) return;
     const sheet=document.getElementById('phone-menu');
+    const release=sheet && bindDrawerSwipe(sheet,()=>setDrawer(false));
     const escape=(event:KeyboardEvent)=>{if (event.key==='Escape') setDrawer(false);};
     document.addEventListener('keydown',escape);
-    document.getElementById('close-menu')?.focus();
+    document.getElementById('close-menu')?.focus({preventScroll:true});
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
       sheet?.animate?.([{transform:'translateX(-100%)'},{transform:'translateX(0)'}],{duration:190,easing:'ease-out'});
     return ()=>{
+      release?.();
       document.removeEventListener('keydown',escape);
       document.getElementById('open-menu')?.focus();
     };
@@ -1190,16 +1207,22 @@ export default function App() {
       panelButton('Buscar actualización',()=>void checkVersion(),{primary:true,icon:'download-cloud',disabled:updateState==='checking'})}
   </View>;
 
-  const rows=(choices ?? []).filter(c=>panel!=='spotify' || c.name.toLocaleLowerCase().includes(filterLists.trim().toLocaleLowerCase()));
-  function playlistRow(choice:Choice,i:number) {
-    const open=(play=false)=>void run(()=>loadPlaylist('/api/spotify/playlists/'+choice.id,false,choice,play));
+  const rows=shelfLists.filter(c=>panel!=='spotify' ||
+    (c===favorites?'mis me gusta favoritas canciones que te gustan':c.name.toLocaleLowerCase()).includes(filterLists.trim().toLocaleLowerCase()));
+  function playlistRow(choice:Choice) {
+    const open=(play=false)=>void run(()=>choice===favorites ? loadPlaylist('/api/spotify/saved',false,undefined,play) :
+      loadPlaylist('/api/spotify/playlists/'+choice.id,false,choice,play));
     return <View style={s.musicRow} key={choice.id}>
       <Pressable accessibilityRole="button" accessibilityLabel={choice.name} onPress={()=>open()} disabled={busy}
         style={({pressed})=>[s.openMusic,pressed && s.pressed]}>
-        <View style={s.record}><Image source={cover} style={{width:46,height:46,transform:[{rotate:(i*97%360)+'deg'},{scale:1.44}]}}/>
-          <View style={s.spindle}/></View>
+        <PlaylistArt design={art.get(choice.id) ?? shelfLists.indexOf(choice)}/>
         <View style={s.flex}><Text style={s.musicTitle} numberOfLines={1}>{choice.name}</Text>
-          <Text style={s.secondary}>Abrir playlist</Text></View>
+          <Text style={s.secondary}>{choice===favorites?'Guardadas en Spotify':'Abrir playlist'}</Text></View>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={'Personalizar '+choice.name}
+        onPress={()=>setEditingArt(choice)} disabled={busy || !art.has(choice.id)}
+        style={({pressed})=>[s.menuButton,pressed && s.hover]}>
+        <Feather name="edit-2" size={18} color={muted}/>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={'Escuchar '+choice.name} onPress={()=>open(true)}
         disabled={busy} style={({pressed})=>[s.playRound,pressed && s.pressed]}>
@@ -1208,7 +1231,7 @@ export default function App() {
     </View>;
   }
   const shelf=account && <>
-    <View style={s.playHero}>
+    {panel==='phone' && <View style={s.playHero}>
       <Image source={cover} style={s.paper} resizeMode="cover"/>
       <View style={s.heroCopy}>
         <Text style={s.kicker}>SPOTIFY  /  FAVORITAS</Text>
@@ -1220,7 +1243,7 @@ export default function App() {
           <Text style={s.linkText}>Ver canciones</Text><Feather name="arrow-up-right" size={15} color={aqua}/>
         </Pressable>
       </View>
-    </View>
+    </View>}
     {!online && <Text style={s.hint}>Sin conexión · Spotify necesita internet</Text>}
     {savedQueue && panel==='phone' && button('Retomar cola',()=>void run(async()=>{
       const saved=await phone.cached<Session>('active-queue');
@@ -1239,9 +1262,9 @@ export default function App() {
     </View>
     {panel==='spotify' && !!choices?.length && <TextInput style={s.input} placeholder="Buscar una playlist" placeholderTextColor={muted}
       accessibilityLabel="Buscar una playlist" value={filterLists} onChangeText={setFilterLists}/>}
-    {choices && rows.length===0 && <Text style={s.hint}>{choices.length ? 'No hay coincidencias.' : 'Spotify no devolvió playlists.'}</Text>}
+    {rows.length===0 && <Text style={s.hint}>No hay coincidencias.</Text>}
     {!choices && !busy && /interrumpida|pendiente|parcial/i.test(libraryStatus) && button('Reintentar carga',refresh,{icon:'refresh-cw'})}
-    <View>{(panel==='phone'?rows.slice(0,4):rows.slice(0,shownLists)).map(playlistRow)}</View>
+    <View>{(panel==='phone'?rows.slice(0,5):rows.slice(0,shownLists)).map(playlistRow)}</View>
     {panel==='spotify' && rows.length>shownLists && button('Mostrar más',()=>setShownLists(n=>n+30),{icon:'chevron-down'})}
     <View style={s.actions}>
       {button('Abrir Spotify',()=>location.assign('https://open.spotify.com/'),{icon:'external-link'})}
@@ -1455,7 +1478,7 @@ export default function App() {
   function menuItem(title:string,icon:Icon,page:PhonePage) {
     const active=panel===page;
     return <Pressable accessibilityRole="button" accessibilityLabel={title} aria-current={active?'page':undefined}
-      onPress={()=>{home(); setPanel(page);}} style={({pressed})=>[s.menuItem,active && s.menuActive,pressed && s.pressed]}>
+      onPress={()=>{home(); setPanel(page);}} style={({pressed})=>[s.menuItem,pressed && s.hover]}>
       <Feather name={icon} color={active?aqua:muted} size={21}/>
       <Text style={[s.menuText,active && s.activeText]}>{title}</Text>
       {page==='sync' && pending>0 && <Text style={s.linkText}>{pending}</Text>}
@@ -1467,7 +1490,7 @@ export default function App() {
     <StatusBar style="light" />
     <View style={[s.top,compact && {paddingHorizontal:12,gap:6}]}>
       {inApk && <Pressable nativeID="open-menu" accessibilityLabel="Abrir menú" accessibilityRole="button" disabled={busy}
-        aria-expanded={drawer} onPress={()=>setDrawer(true)} style={({pressed})=>[s.menuButton,s.menuControl,pressed && s.pressed]}>
+        aria-expanded={drawer} onPress={()=>setDrawer(true)} style={({pressed})=>[s.menuButton,pressed && s.hover]}>
         <Feather name="menu" size={24} color={ink}/>
       </Pressable>}
       <Pressable accessibilityRole="button" accessibilityLabel="DQueue, inicio" onPress={home}
@@ -1486,14 +1509,20 @@ export default function App() {
         setShowQueue(!showQueue); setPanel(null);
       }, {icon:showQueue ? 'layers' : 'list', iconOnly:inApk})}
     </View>
+    {editingArt && account && <ArtEditor name={editingArt.name} original={art.get(editingArt.id)!}
+      taken={new Set(art.values())} close={()=>setEditingArt(undefined)}
+      save={async design=>{
+        const updated=await phone.playlistArt(shelfLists.map(list=>list.id),{id:editingArt.id,design});
+        if (mobile.identity()?.owner===account.owner) setArt(updated);
+      }}/>}
     {drawer && <Modal transparent visible onRequestClose={()=>setDrawer(false)}>
       <View style={s.drawerShade}>
-        <Pressable accessible={false} tabIndex={-1} style={StyleSheet.absoluteFill} onPress={()=>setDrawer(false)}/>
+        <Pressable nativeID="menu-backdrop" accessible={false} tabIndex={-1} style={s.backdrop} onPress={()=>setDrawer(false)}/>
         <View nativeID="phone-menu" style={s.drawer} accessibilityViewIsModal>
           <View style={s.menuHead}>
             <Image source={require('./assets/dqueue.png')} style={s.brandMark}/>
             <Text style={[s.brand,s.flex]}>DQueue</Text>
-            <Pressable nativeID="close-menu" accessibilityLabel="Cerrar menú" accessibilityRole="button" style={({pressed})=>[s.menuButton,s.menuControl,pressed && s.pressed]} onPress={()=>setDrawer(false)}>
+            <Pressable nativeID="close-menu" accessibilityLabel="Cerrar menú" accessibilityRole="button" style={({pressed})=>[s.menuButton,pressed && s.hover]} onPress={()=>setDrawer(false)}>
               <Feather name="x" size={22} color={ink}/>
             </Pressable>
           </View>
@@ -1693,17 +1722,17 @@ export default function App() {
 const s = StyleSheet.create({
   refreshBubble:{position:'absolute',zIndex:10,left:'50%',marginLeft:-23,width:46,height:46,borderRadius:23,
     backgroundColor:raised,borderWidth:1,borderColor:line,alignItems:'center',justifyContent:'center'},
-  drawerShade:{flex:1,backgroundColor:'rgba(3,4,13,.7)'},
-  drawer:{width:'86%',maxWidth:340,height:'100%',backgroundColor:surface,borderTopRightRadius:24,borderBottomRightRadius:24,
-    borderWidth:1,borderColor:line,paddingVertical:12},
+  drawerShade:{flex:1},
+  backdrop:{position:'absolute',top:0,left:0,right:0,bottom:0,backgroundColor:'rgba(3,4,13,.7)'},
+  drawer:{width:'85%',maxWidth:340,height:'100%',backgroundColor:surface,borderTopRightRadius:24,borderBottomRightRadius:24,
+    paddingVertical:12},
   menuHead:{flexDirection:'row',alignItems:'center',gap:10,paddingLeft:20,paddingRight:10,marginBottom:12},
-  menuButton:{width:48,height:48,alignItems:'center',justifyContent:'center'},
-  menuControl:{backgroundColor:raised,borderColor:'#6287c4',borderWidth:1,borderRadius:14},
-  menuBody:{paddingHorizontal:12,gap:9},
-  menuItem:{flexDirection:'row',alignItems:'center',minHeight:54,gap:12,paddingVertical:10,paddingHorizontal:14,
-    borderRadius:14,borderWidth:1,borderColor:'#607baa',backgroundColor:raised},
+  menuButton:{width:48,height:48,alignItems:'center',justifyContent:'center',borderRadius:24},
+  menuBody:{paddingHorizontal:12,gap:4},
+  menuItem:{flexDirection:'row',alignItems:'center',minHeight:54,gap:14,paddingVertical:10,paddingHorizontal:14,borderRadius:14},
   menuText:{flex:1,color:ink,fontSize:16,fontWeight:'600'},
-  menuActive:{backgroundColor:'#103653',borderColor:aqua},
+  menuActive:{backgroundColor:'#185276'},
+  disclosure:{alignSelf:'stretch',minHeight:48},
   divider:{height:1,backgroundColor:line,marginHorizontal:14,marginVertical:10},
   menuVersion:{paddingHorizontal:28,paddingVertical:14},
   syncLine:{flexDirection:'row',alignItems:'center',gap:9,minHeight:28,paddingHorizontal:2},
@@ -1714,12 +1743,10 @@ const s = StyleSheet.create({
   playHeading:{fontSize:32,lineHeight:38,fontWeight:'800',letterSpacing:-1.4,color:ink,marginBottom:4},
   songsLink:{minHeight:48,flexDirection:'row',gap:5,alignItems:'center',paddingHorizontal:3},
   linkText:{fontSize:13,fontWeight:'700',color:aqua},
-  musicRow:{flexDirection:'row',alignItems:'center',gap:12,borderBottomWidth:1,borderBottomColor:line},
-  openMusic:{flexDirection:'row',alignItems:'center',gap:14,flex:1,minWidth:0,paddingVertical:10},
+  musicRow:{flexDirection:'row',alignItems:'center',gap:4,borderBottomWidth:1,borderBottomColor:line},
+  openMusic:{flexDirection:'row',alignItems:'center',gap:12,flex:1,minWidth:0,paddingVertical:10},
   musicTitle:{color:ink,fontSize:16,fontWeight:'700'},
-  record:{height:46,width:46,borderRadius:23,overflow:'hidden',alignItems:'center',justifyContent:'center'},
-  spindle:{height:10,width:10,borderRadius:6,position:'absolute',backgroundColor:surface,borderWidth:2,borderColor:'#daeaff'},
-  playRound:{height:44,width:44,borderRadius:22,backgroundColor:'#1a233e',alignItems:'center',justifyContent:'center'},
+  playRound:{height:48,width:48,borderRadius:24,backgroundColor:'#1a233e',alignItems:'center',justifyContent:'center'},
   safe:{flex:1,backgroundColor:surface},
   shade:{flex:1,backgroundColor:'rgba(4,4,10,0.78)',alignItems:'center',justifyContent:'center',padding:inApk?8:16},
   sheet:{width:'100%',maxWidth:464,maxHeight:'92%',padding:inApk?12:18,borderRadius:20,borderWidth:1,borderColor:line,backgroundColor:surface},
@@ -1766,14 +1793,13 @@ const s = StyleSheet.create({
   searchInput:{minHeight:42,width:150,color:ink,fontSize:13},
   button:{minHeight:40,justifyContent:'center',alignItems:'center',paddingHorizontal:12,paddingVertical:7,
     borderRadius:8,flexDirection:'row',gap:8,backgroundColor:raised},
-  playerButton:{minHeight:48,minWidth:48,paddingHorizontal:9,backgroundColor:'#213760',
-    borderRadius:13,borderWidth:1,borderColor:'#698cca'},
+  playerButton:{minHeight:48,minWidth:48,paddingHorizontal:9,backgroundColor:'#29324b',borderRadius:13},
   panelButton:{alignSelf:'stretch',minWidth:48,minHeight:48,paddingVertical:10,paddingHorizontal:14,maxWidth:'100%',
-    backgroundColor:'#213760',borderWidth:1,borderColor:'#6287c4',borderRadius:13},
+    backgroundColor:'#24375b',borderRadius:13},
   panelLabel:{fontSize:14,fontWeight:'700',flexShrink:1,textAlign:'center'},
-  panelPrimary:{borderColor:accent,borderRadius:13},
-  iconButton:{width:inApk?48:40,minHeight:inApk?48:40,paddingHorizontal:0},
-  primary:{backgroundColor:accent,borderRadius:20,borderColor:accent},
+  panelPrimary:{borderRadius:13},
+  iconButton:{width:inApk?48:40,minHeight:inApk?48:40,paddingHorizontal:0,backgroundColor:'transparent'},
+  primary:{backgroundColor:accent,borderRadius:20},
   pressed:{opacity:.76},
   hover:{backgroundColor:'#182d54'},
   selected:{backgroundColor:'#1e4984'},
