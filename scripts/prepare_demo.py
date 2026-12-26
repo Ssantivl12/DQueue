@@ -56,8 +56,6 @@ def prepare(track: dict) -> dict:
     output = ROOT / "media" / f"{isrc}.mp3"
     webpage = f"{SOURCE}/index.html?isrc={isrc}"
     download(url, raw)
-    # Measure the exact excerpt served in the app. Mean volume is a signal,
-    # not a genre, energy or mood label.
     subprocess.run(
         [
             "ffmpeg",
