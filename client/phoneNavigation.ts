@@ -45,6 +45,13 @@ export function usePhoneNavigation(refresh:()=>void,back:()=>boolean,busy:boolea
       cancel();
       if (trigger) latest.current.refresh();
     }
+    const styles=document.createElement('style');
+    styles.textContent=`
+      [role="button"]:focus-visible, input:focus-visible {outline:3px solid #5ae4fa;outline-offset:-3px}
+      [role="button"] {touch-action:manipulation}
+      #phone-menu {overscroll-behavior:contain}
+    `;
+    document.head.appendChild(styles);
     window.dqueueBack=()=>{cancel();return latest.current.back();};
     document.addEventListener('visibilitychange',cancel);
     document.addEventListener('touchstart',start,{capture:true,passive:true});
@@ -52,6 +59,7 @@ export function usePhoneNavigation(refresh:()=>void,back:()=>boolean,busy:boolea
     document.addEventListener('touchend',end,true);
     document.addEventListener('touchcancel',cancel,true);
     return ()=>{
+      styles.remove();
       delete window.dqueueBack;
       document.removeEventListener('visibilitychange',cancel);
       document.removeEventListener('touchstart',start,true);

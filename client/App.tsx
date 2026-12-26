@@ -133,24 +133,33 @@ function CatalogPanel() {
 }
 
 function button(label: string, onPress: () => void, opts: {
-  primary?: boolean; disabled?: boolean; label?: string; active?: boolean; icon?: Icon; iconOnly?: boolean
+  primary?: boolean; disabled?: boolean; label?: string; active?: boolean; icon?: Icon; iconOnly?: boolean; panel?:boolean; player?:boolean
 } = {}) {
   return <Pressable accessibilityRole="button" accessibilityLabel={opts.label ?? label}
-    accessibilityState={{disabled: opts.disabled, selected: opts.active}}
+    aria-pressed={opts.active} accessibilityState={{disabled: opts.disabled, selected: opts.active}}
     disabled={opts.disabled} onPress={onPress}
-    style={({pressed}) => [s.button, opts.iconOnly && s.iconButton, opts.primary && s.primary,
-      opts.active && s.selected, pressed && s.pressed,
+    style={({pressed}) => [s.button, opts.player && s.playerButton, opts.panel && s.panelButton, opts.iconOnly && s.iconButton,
+      opts.primary && s.primary, opts.panel && opts.primary && s.panelPrimary,
+      opts.active && s.selected, (opts.panel || opts.player) && opts.active && s.menuActive, pressed && s.pressed,
       opts.disabled && s.disabled]}>
     {opts.icon && <Feather name={opts.icon} size={18} color={opts.primary ? '#170d11' : ink} />}
-    {!opts.iconOnly && <Text style={[s.buttonLabel, opts.primary && s.darkText]}>{label}</Text>}
+    {!opts.iconOnly && <Text style={[s.buttonLabel, opts.panel && s.panelLabel, opts.primary && s.darkText]}>{label}</Text>}
   </Pressable>;
+}
+
+function panelButton(label:string,onPress:()=>void,options:Parameters<typeof button>[2]={}) {
+  return button(label,onPress,{...options,panel:true});
+}
+
+function playerButton(label:string,onPress:()=>void,options:Parameters<typeof button>[2]={}) {
+  return button(label,onPress,{...options,player:inApk});
 }
 
 function Details({title,text}:{title:string;text:string}) {
   const [open,setOpen]=useState(false);
   return <>
-    <Pressable accessibilityRole="button" accessibilityState={{expanded:open}} onPress={()=>setOpen(!open)}
-      style={({pressed})=>[s.syncLine,{minHeight:48},pressed && s.pressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={title} aria-expanded={open} onPress={()=>setOpen(!open)}
+      style={({pressed})=>[s.syncLine,s.panelButton,pressed && s.pressed]}>
       <Text style={[s.trackTitle,s.flex]}>{title}</Text>
       <Feather name={open?'chevron-up':'chevron-down'} size={18} color={ink}/>
     </Pressable>
@@ -180,33 +189,33 @@ function FeelingEditor({track,save,busy}:{track:Track;save:(choice:FeelingChoice
   const axis=(title:string,left:string,right:string,value:number|undefined,set:(n:number)=>void)=>
     <View style={{gap:5}}>
       <Text style={s.hint}>{title} · {left} a {right}</Text>
-      <View style={s.actions}>{[0,1,2,3,4].map(n=><View key={n} style={{flex:1}}>
-        {button(String(n+1),()=>set(n),{active:value===n,label:title+' '+(n+1),disabled:busy})}
+      <View style={s.actions}>{[0,1,2,3,4].map(n=><View key={n} style={{flex:1,minWidth:48}}>
+        {panelButton(String(n+1),()=>set(n),{active:value===n,label:title+' '+(n+1),disabled:busy})}
       </View>)}</View>
     </View>;
   return <View style={{gap:10}}>
     {summary(track.spotify_uri?'Base común estimada':'Estimación local',profile.base)}
     {profile.count>0 && summary('Mi interpretación · '+profile.count+(profile.count===1?' respuesta':' respuestas'),profile.mine)}
-    <Text style={s.hint}>Valencia indica agrado y activación indica energía. Escala de 0 a 100. Un guion indica que faltan datos.</Text>
-    {!editing ? button('Cómo me hace sentir',()=>setEditing(true),{icon:'heart',disabled:busy}) : <>
+    <Text style={s.hint}>Agrado y energía de 0 a 100. Un guion indica que faltan datos.</Text>
+    {!editing ? panelButton('Cómo me hace sentir',()=>setEditing(true),{icon:'heart',disabled:busy}) : <>
       {axis('Valencia','desagradable','agradable',v,setV)}
       {axis('Activación','en calma','con energía',a,setA)}
       <Text style={s.hint}>Emociones opcionales · Puedes elegir varias</Text>
       <View style={s.actions}>{feelings.map(([key,name])=><View key={key}>
-        {button(name,()=>setTags(old=>old.includes(key)?old.filter(t=>t!==key):[...old,key]),
+        {panelButton(name,()=>setTags(old=>old.includes(key)?old.filter(t=>t!==key):[...old,key]),
           {active:tags.includes(key),disabled:busy})}
       </View>)}</View>
-      <Text style={s.hint}>Solo tu cuenta recibe estas respuestas. Se sincronizan con tu espacio privado y ajustan la cola de DQueue.</Text>
+      <Text style={s.hint}>Tus respuestas son privadas y ajustan tu cola.</Text>
       <View style={s.actions}>
-        {button('Guardar sensación',()=>{if(v!=null && a!=null)save({valence:v,arousal:a,tags});},
+        {panelButton('Guardar sensación',()=>{if(v!=null && a!=null)save({valence:v,arousal:a,tags});},
           {primary:true,disabled:busy || v==null || a==null})}
-        {button('Cancelar',()=>setEditing(false),{disabled:busy})}
+        {panelButton('Cancelar',()=>setEditing(false),{disabled:busy})}
       </View>
     </>}
     {profile.count>0 && !editing && (reset ? <View style={s.actions}>
-      {button('Borrar mis respuestas',()=>save({reset:true}),{disabled:busy})}
-      {button('Cancelar',()=>setReset(false),{disabled:busy})}
-    </View> : button('Restablecer esta canción',()=>setReset(true),{disabled:busy}))}
+      {panelButton('Borrar mis respuestas',()=>save({reset:true}),{disabled:busy})}
+      {panelButton('Cancelar',()=>setReset(false),{disabled:busy})}
+    </View> : panelButton('Restablecer esta canción',()=>setReset(true),{disabled:busy}))}
   </View>;
 }
 
@@ -243,7 +252,7 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
   }
   return <>
     <View style={s.box}>
-      <Text style={s.h2}>Cobertura de tu música</Text>
+      <Text accessibilityRole="header" style={s.h2}>Cobertura de tu música</Text>
       <Text style={s.hint}>Guardadas y playlists sin repetir canciones. Medir de nuevo requiere conexión.</Text>
       <Text style={s.trackTitle}>{research}</Text>
       {!report && !status && last && <Text style={s.hint}>
@@ -252,8 +261,8 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
       </Text>}
       {status ? <>
         <Text style={s.trackTitle} accessibilityLiveRegion="polite">{status}</Text>
-        {button('Cancelar lectura',()=>controller.current?.abort(),{icon:'x'})}
-      </> : button(report ? 'Volver a medir' : 'Iniciar medición',start,{primary:true,disabled:busy,icon:'bar-chart-2'})}
+        {panelButton('Cancelar lectura',()=>controller.current?.abort(),{icon:'x'})}
+      </> : panelButton(report ? 'Volver a medir' : 'Iniciar medición',start,{primary:true,disabled:busy,icon:'bar-chart-2'})}
     </View>
     {report && <>
       <View style={s.box}>
@@ -273,14 +282,14 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
       </View>
       <View style={s.box}>
         <View style={s.actions}>
-          {button('Por lista',()=>{setTab('sources');setPage(0);},{active:tab==='sources'})}
-          {button('Sin acústica · '+report.missing.length,()=>{setTab('gaps');setPage(0);},{active:tab==='gaps'})}
-          {!!report.partial.length && button('Acústica parcial · '+report.partial.length,()=>{setTab('partial');setPage(0);},{active:tab==='partial'})}
-          {button('Sin ánimo · '+report.unlabeled.length,()=>{setTab('labels');setPage(0);},{active:tab==='labels'})}
+          {panelButton('Por lista',()=>{setTab('sources');setPage(0);},{active:tab==='sources'})}
+          {panelButton('Sin acústica · '+report.missing.length,()=>{setTab('gaps');setPage(0);},{active:tab==='gaps'})}
+          {!!report.partial.length && panelButton('Acústica parcial · '+report.partial.length,()=>{setTab('partial');setPage(0);},{active:tab==='partial'})}
+          {panelButton('Sin ánimo · '+report.unlabeled.length,()=>{setTab('labels');setPage(0);},{active:tab==='labels'})}
         </View>
         {tab==='gaps' && <>
           <Text style={s.hint}>Revisión manual desde la primera detección en este teléfono. La antigüedad se actualiza al medir.</Text>
-          <View style={s.actions}>{[0,7,30].map(n=><View key={n}>{button(n ? n+' días' : 'Todas',
+          <View style={s.actions}>{[0,7,30].map(n=><View key={n}>{panelButton(n ? n+' días' : 'Todas',
             ()=>{setDays(n);setPage(0);},{active:days===n})}</View>)}</View>
           <Text style={s.trackTitle}>{due.length} para revisar</Text>
         </>}
@@ -298,8 +307,8 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
             ? (t.days ? t.days+' días' : 'Hoy') : t.features+' de 3 medidas'}</Text>
         </View>)}
         {count>10 && <View style={s.actions}>
-          {button('Anterior',()=>setPage(page-1),{disabled:!page})}
-          {button('Siguiente',()=>setPage(page+1),{disabled:end===count})}
+          {panelButton('Anterior',()=>setPage(page-1),{disabled:!page})}
+          {panelButton('Siguiente',()=>setPage(page+1),{disabled:end===count})}
           <Text style={s.hint}>{begin+1}–{end} de {count}</Text>
         </View>}
       </View>
@@ -376,7 +385,7 @@ function SessionSheet({session, close, saved}: {
       <Text style={s.trackTitle}>{name}</Text>
       <Text style={s.hint}>{hint}</Text>
       <View style={s.footerOptions}>{[1,2,3,4,5].map(n =>
-        <View key={n}>{button(String(n), () => change(n),
+        <View key={n}>{panelButton(String(n), () => change(n),
           {active:value === n, label:`${name} ${n}`, disabled:busy})}</View>)}</View>
     </View>;
   }
@@ -387,8 +396,8 @@ function SessionSheet({session, close, saved}: {
     <View style={s.shade}>
       <View style={s.sheet}>
         <View style={s.titleRow}>
-          <Text accessibilityRole="header" style={s.h2}>Mi sesión · Pasada {session.pass_number}</Text>
-          {button('Cerrar', close, {icon:'x',iconOnly:true,disabled:busy})}
+          <Text accessibilityRole="header" style={[s.h2,s.flex]}>Mi sesión · Pasada {session.pass_number}</Text>
+          {panelButton('Cerrar', close, {icon:'x',iconOnly:true,disabled:busy})}
         </View>
         <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
@@ -406,9 +415,9 @@ function SessionSheet({session, close, saved}: {
                 onChangeText={text => {if (/^\d*$/.test(text)) setCorrections(text);}}/>
               {invalid && <Text style={s.hint}>Máximo {stats.automatic} correcciones.</Text>}
             </>}
-            {button('Guardar valoración', () => void save(),
+            {panelButton('Guardar valoración', () => void save(),
               {primary:true,disabled:busy || !effort || !satisfaction || invalid})}
-            <Text style={s.hint}>Puedes editar esta valoración hasta empezar otra pasada. Se guarda en tu equipo.</Text>
+            <Text style={s.hint}>Puedes editar tu valoración hasta la próxima pasada.</Text>
           </>}
           {summary && summary.reviews.length > 0 && <>
             <Text style={s.trackTitle}>Últimas valoraciones</Text>
@@ -1169,15 +1178,16 @@ export default function App() {
     {online && loginState==='expired' && <Text style={s.hint}>Cierra sesión en Perfil y vuelve a conectar Spotify. Tus datos locales se conservan.</Text>}
   </View>;
   const versionPanel=<View style={s.box}>
+    <Text accessibilityRole="header" style={s.h2}>Actualizaciones</Text>
     <Text style={s.trackTitle}>DQueue · v{mobile.version}</Text>
     <Text style={s.hint} accessibilityLiveRegion="polite">{updateState==='checking'?'Consultando la web…':
       updateState==='failed'?'No pudimos consultar la versión. Revisa tu conexión.':
       updateState===mobile.version?'Tienes la última versión.':updateState ?
         'Disponible v'+updateState+'. Descarga la APK e instálala encima de la actual.' :
-        'Comprueba si hay una nueva versión para Android.'}</Text>
+        'Busca una nueva APK para este teléfono.'}</Text>
     {updateState && !['checking','failed',mobile.version].includes(updateState) ?
-      button('Descargar actualización',()=>location.assign(mobile.website),{icon:'download'}) :
-      button('Buscar actualización',()=>void checkVersion(),{icon:'download-cloud',disabled:updateState==='checking'})}
+      panelButton('Descargar actualización',()=>location.assign(mobile.website),{primary:true,icon:'download'}) :
+      panelButton('Buscar actualización',()=>void checkVersion(),{primary:true,icon:'download-cloud',disabled:updateState==='checking'})}
   </View>;
 
   const rows=(choices ?? []).filter(c=>panel!=='spotify' || c.name.toLocaleLowerCase().includes(filterLists.trim().toLocaleLowerCase()));
@@ -1311,20 +1321,20 @@ export default function App() {
         <Image source={cover} style={[s.heroImage,s.heroImageCompact]} resizeMode="cover"/>
         <View style={s.heroText}>
           <Text style={s.heroLabel}>Cola inteligente · Sin conexión</Text>
-          <Text style={[s.title,s.titleCompact]}>Archivos locales</Text>
+          <Text accessibilityRole="header" style={[s.title,s.titleCompact]}>Archivos locales</Text>
           <Text style={s.meta}>Elige canciones de tu teléfono y empieza por cualquiera.</Text>
-          {hasLocal ? button('Continuar', () => void run(async () => {
+          {hasLocal ? panelButton('Continuar', () => void run(async () => {
             const saved = await phone.resume();
             if (saved) displaySession(saved);
           }),{primary:true,icon:'play',disabled:busy}) :
-          button('Elegir archivos',chooseAudio,{primary:true,icon:'folder',disabled:busy})}
+          panelButton('Elegir archivos',chooseAudio,{primary:true,icon:'folder',disabled:busy})}
         </View>
       </View>
       <Text style={s.hint}>{account ? 'Copias sin conexión para esta cuenta.' : 'Como invitado, pierdes las copias y valoraciones al salir.'}</Text>
       {hasLocal && <>
-        <View style={s.actions}>
-          {button('Reemplazar lista',chooseAudio,{icon:'folder',disabled:busy})}
-          {button(removeFiles ? 'Confirmar borrado' : 'Quitar copias', () => {
+        <View style={{gap:8}}>
+          {removeFiles ? panelButton('Cancelar',()=>setRemoveFiles(false),{disabled:busy}) : panelButton('Reemplazar lista',chooseAudio,{icon:'folder',disabled:busy})}
+          {panelButton(removeFiles ? 'Confirmar borrado' : 'Quitar copias', () => {
             if (!removeFiles) {setRemoveFiles(true); return;}
             void run(async () => {
               await phone.clearFiles();
@@ -1337,18 +1347,18 @@ export default function App() {
             });
           },{disabled:busy})}
         </View>
-        <Text style={s.hint}>Reemplazar o quitar borra la lista guardada y sus copias. Conservas los originales y los eventos pendientes.</Text>
+        <Text style={s.hint}>Al reemplazar o quitar la lista se borran las copias. Conservas los originales y los eventos pendientes.</Text>
       </>}
     </>}
     {panel==='profile' && account && <View style={s.box}>
-      <Text style={s.h2}>Perfil</Text>
+      <Text accessibilityRole="header" style={s.h2}>Perfil</Text>
       {connectionInfo}
       <Text style={s.hint}>Tus archivos y valoraciones son privados. Cierra sesión para cambiar de cuenta.</Text>
-      {button('Cerrar sesión',()=>void run(signOut),{icon:'log-out',disabled:busy})}
+      {panelButton('Cerrar sesión',()=>void run(signOut),{icon:'log-out',disabled:busy})}
       <Text style={s.trackTitle}>Propuestas de identificación</Text>
       <Text style={s.hint}>Comparte el ISRC y la duración para identificar canciones pendientes. Cada propuesta pasa por revisión manual.</Text>
       <Text style={s.hint}>Solo en esta cuenta y teléfono. Desactivar cancela lo pendiente. Lo enviado se conserva sin tu cuenta, listas ni valoraciones.</Text>
-      {button(proposals ? 'Desactivar propuestas' : 'Activar propuestas',()=>void run(async()=>{
+      {panelButton(proposals ? 'Desactivar propuestas' : 'Activar propuestas',()=>void run(async()=>{
         const enabled=!proposals;
         await phone.setProposalConsent(enabled);
         setProposals(enabled);
@@ -1359,36 +1369,36 @@ export default function App() {
     {panel==='updates' && versionPanel}
     {panel === 'sync' && account && <>
       <View style={s.box}>
-        <Text style={s.h2}>Biblioteca de Spotify</Text>
+        <Text accessibilityRole="header" style={s.h2}>Biblioteca de Spotify</Text>
         <Text style={s.hint}>Canciones guardadas y playlists</Text>
         <Text style={s.hint} accessibilityLiveRegion="polite">{libraryStatus.replace(/^(\d+ de \d+) · .*/, 'Revisando lista $1…')}</Text>
-        {button('Actualizar biblioteca',()=>void run(async()=>{
+        {panelButton('Actualizar biblioteca',()=>void run(async()=>{
           if (!mobile.canSync()) {
             await phone.planScan(Date.now());
             setLibraryStatus(mobile.waitReason()+' · Actualización pendiente');
             return;
           }
           updateLibrary?.(true);
-        }),{icon:'music',disabled:busy})}
+        }),{primary:true,icon:'music',disabled:busy})}
       </View>
       <View style={s.box}>
-        <Text style={s.h2}>Catálogo común</Text>
+        <Text accessibilityRole="header" style={s.h2}>Catálogo común</Text>
         <Text style={s.hint}>Datos acústicos y etiquetas de ánimo</Text>
         <Text style={s.trackTitle} accessibilityLiveRegion="polite">{research}</Text>
         {lastCheck && <Text style={s.secondary}>Última consulta · {lastCheck}</Text>}
-        {button('Actualizar catálogo',()=>{
+        {panelButton('Actualizar catálogo',()=>{
           if (!mobile.canSync()) { setResearch(mobile.waitReason()+' · Se actualizará automáticamente');return; }
           setResearch('Actualizando catálogo…');
           phone.syncCatalog();
-        },{icon:'refresh-cw'})}
+        },{primary:true,icon:'refresh-cw'})}
         <Text style={s.trackTitle}>Propuestas de identificación</Text>
         <Text style={s.hint} accessibilityLiveRegion="polite">{proposals===undefined?'Consultando preferencia…':!proposals?'Desactivadas en Perfil':!stats?'Leyendo pendientes…':
-          'Recibidas para revisión · '+stats.sent+'   /   Por enviar · '+stats.queued}</Text>
+          'Recibidas para revisión · '+stats.sent+'  /  Por enviar · '+stats.queued}</Text>
         {proposals && stats?.eligible===0 && <Text style={s.hint}>Sin pendientes con ISRC y duración disponibles.</Text>}
       </View>
       <View style={s.box}>
-        <Text style={s.h2}>{allowMobile?'Wi-Fi y datos móviles':'Solo Wi-Fi'}</Text>
-        {button(allowMobile?'Usar solo Wi-Fi':'Permitir datos móviles',()=>void run(async()=>{
+        <Text accessibilityRole="header" style={s.h2}>{allowMobile?'Wi-Fi y datos móviles':'Solo Wi-Fi'}</Text>
+        {panelButton(allowMobile?'Usar solo Wi-Fi':'Permitir datos móviles',()=>void run(async()=>{
           mobile.setMobileSync(!allowMobile);
           setAllowMobile(mobile.mobileSync());setSyncAllowed(mobile.canSync());
         }),{icon:allowMobile?'wifi':'smartphone',disabled:busy})}
@@ -1444,11 +1454,12 @@ export default function App() {
 
   function menuItem(title:string,icon:Icon,page:PhonePage) {
     const active=panel===page;
-    return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{selected:active}}
+    return <Pressable accessibilityRole="button" accessibilityLabel={title} aria-current={active?'page':undefined}
       onPress={()=>{home(); setPanel(page);}} style={({pressed})=>[s.menuItem,active && s.menuActive,pressed && s.pressed]}>
       <Feather name={icon} color={active?aqua:muted} size={21}/>
       <Text style={[s.menuText,active && s.activeText]}>{title}</Text>
       {page==='sync' && pending>0 && <Text style={s.linkText}>{pending}</Text>}
+      <Feather name={active?'check':'chevron-right'} color={active?aqua:muted} size={18}/>
     </Pressable>;
   }
 
@@ -1456,7 +1467,7 @@ export default function App() {
     <StatusBar style="light" />
     <View style={[s.top,compact && {paddingHorizontal:12,gap:6}]}>
       {inApk && <Pressable nativeID="open-menu" accessibilityLabel="Abrir menú" accessibilityRole="button" disabled={busy}
-        accessibilityState={{expanded:drawer}} onPress={()=>setDrawer(true)} style={({pressed})=>[s.menuButton,pressed && s.pressed]}>
+        aria-expanded={drawer} onPress={()=>setDrawer(true)} style={({pressed})=>[s.menuButton,s.menuControl,pressed && s.pressed]}>
         <Feather name="menu" size={24} color={ink}/>
       </Pressable>}
       <Pressable accessibilityRole="button" accessibilityLabel="DQueue, inicio" onPress={home}
@@ -1470,7 +1481,7 @@ export default function App() {
       {inApk && (session || panel !== 'phone') && button(panel ? 'Volver' : 'Biblioteca', () => {
         if (panel === 'phone' && session) {setPanel(null);setMessage('');setNotice('');}
         else home();
-      },{icon:panel ? 'arrow-left':'layers',iconOnly:true,disabled:busy})}
+      },{icon:panel ? 'arrow-left':'layers',iconOnly:true,panel:true,disabled:busy})}
       {!wide && (!inApk || (session && !panel)) && button(showQueue ? 'Ver playlist' : 'Ver cola', () => {
         setShowQueue(!showQueue); setPanel(null);
       }, {icon:showQueue ? 'layers' : 'list', iconOnly:inApk})}
@@ -1482,7 +1493,7 @@ export default function App() {
           <View style={s.menuHead}>
             <Image source={require('./assets/dqueue.png')} style={s.brandMark}/>
             <Text style={[s.brand,s.flex]}>DQueue</Text>
-            <Pressable nativeID="close-menu" accessibilityLabel="Cerrar menú" accessibilityRole="button" style={s.menuButton} onPress={()=>setDrawer(false)}>
+            <Pressable nativeID="close-menu" accessibilityLabel="Cerrar menú" accessibilityRole="button" style={({pressed})=>[s.menuButton,s.menuControl,pressed && s.pressed]} onPress={()=>setDrawer(false)}>
               <Feather name="x" size={22} color={ink}/>
             </Pressable>
           </View>
@@ -1556,12 +1567,12 @@ export default function App() {
         </View>
         <View style={s.transport}>
           {current?.spotify_uri ? (connection?.connected ?
-            button('Reproducir en Spotify', play, {icon:'play',primary:true,disabled:busy,iconOnly:inApk}) :
-            button('Abrir en Spotify', () => void Linking.openURL(`https://open.spotify.com/track/${current.spotify_uri!.slice(14)}`), {icon:'external-link'}))
-            : button(complete ? 'Otra pasada' : status.playing ? 'Pausar' : 'Reproducir', play,
+            playerButton('Reproducir en Spotify', play, {icon:'play',primary:true,disabled:busy,iconOnly:inApk}) :
+            playerButton('Abrir en Spotify', () => void Linking.openURL(`https://open.spotify.com/track/${current.spotify_uri!.slice(14)}`), {icon:'external-link'}))
+            : playerButton(complete ? 'Otra pasada' : status.playing ? 'Pausar' : 'Reproducir', play,
               {icon:complete ? 'repeat' : status.playing ? 'pause' : 'play',iconOnly:true,primary:true,
                disabled:loading || busy || !session || Boolean(current && !current.audio_url)})}
-          {button(current?.spotify_uri ? 'Siguiente en DQueue' : 'Siguiente',
+          {playerButton(current?.spotify_uri ? 'Siguiente en DQueue' : 'Siguiente',
             () => current && void act('skip', {id:current.id}, true), {icon:'skip-forward',iconOnly:true,disabled:busy || !current})}
         </View>
         {current?.audio_url && <View style={[s.timeline, compact && s.timelineCompact]}>
@@ -1572,25 +1583,25 @@ export default function App() {
       </View>
       {current && <View style={s.footerOptions}>
         {[['seguir','Seguir'], ['calma','Más calma'], ['energia','Más energía']].map(([id,label]) =>
-          <View key={id}>{button(label, () => void act('direction', {direction:id}),
+          <View key={id}>{playerButton(label, () => void act('direction', {direction:id}),
             {active:session?.direction===id, disabled:busy})}</View>)}
-        {button('Similares', () => setShowGraph(true), {icon:'share-2',disabled:busy})}
-        {!selectedSpotify && button('Valorar', () => setShowFeedback(!showFeedback),
+        {playerButton('Similares', () => setShowGraph(true), {icon:'share-2',disabled:busy})}
+        {!selectedSpotify && playerButton('Valorar', () => setShowFeedback(!showFeedback),
           {active:showFeedback,icon:'message-circle',disabled:busy})}
       </View>}
       {current?.spotify_uri && connection?.connected
         && (!mixed || spotifySelection.current === `${session?.id}:${current.id}`) && <View style={s.footerOptions}>
         <Text style={s.deviceLabel}>Spotify</Text>
-        {!mixed && button('Anterior en Spotify', () => remote('previous'), {icon:'skip-back',iconOnly:true,disabled:busy})}
-        {button('Pausar Spotify', () => remote('pause'), {icon:'pause',iconOnly:true,disabled:busy})}
-        {button('Reanudar Spotify', () => remote('resume'), {icon:'play',iconOnly:true,disabled:busy})}
-        {!mixed && button('Siguiente en Spotify', () => remote('next'), {icon:'skip-forward',iconOnly:true,disabled:busy})}
-        {!mixed && button('Encolar selección en Spotify', () => remote('queue'), {icon:'plus',disabled:busy,iconOnly:inApk})}
+        {!mixed && playerButton('Anterior en Spotify', () => remote('previous'), {icon:'skip-back',iconOnly:true,disabled:busy})}
+        {playerButton('Pausar Spotify', () => remote('pause'), {icon:'pause',iconOnly:true,disabled:busy})}
+        {playerButton('Reanudar Spotify', () => remote('resume'), {icon:'play',iconOnly:true,disabled:busy})}
+        {!mixed && playerButton('Siguiente en Spotify', () => remote('next'), {icon:'skip-forward',iconOnly:true,disabled:busy})}
+        {!mixed && playerButton('Encolar selección en Spotify', () => remote('queue'), {icon:'plus',disabled:busy,iconOnly:inApk})}
       </View>}
       {current && !selectedSpotify && showFeedback && <View style={s.footerOptions}>
-        {button('Me gusta la pista', () => rate('song','like'), {disabled:busy})}
-        {button('Encajó', () => rate('placement','like'), {disabled:busy || !session?.history.length})}
-        {button('No encajó', () => rate('placement','dislike'), {disabled:busy || !session?.history.length})}
+        {playerButton('Me gusta la pista', () => rate('song','like'), {disabled:busy})}
+        {playerButton('Encajó', () => rate('placement','like'), {disabled:busy || !session?.history.length})}
+        {playerButton('No encajó', () => rate('placement','dislike'), {disabled:busy || !session?.history.length})}
       </View>}
     </View>}
     {showSummary && session && !selectedSpotify &&
@@ -1604,10 +1615,10 @@ export default function App() {
       <View style={s.shade}>
         <View style={s.sheet}>
           <View style={s.titleRow}>
-            <Text accessibilityRole="header" style={s.h2}>Similares en tu playlist</Text>
-            {button('Cerrar', () => setShowGraph(false), {icon:'x',iconOnly:true})}
+            <Text accessibilityRole="header" style={[s.h2,s.flex]}>Similares en tu playlist</Text>
+            {panelButton('Cerrar', () => setShowGraph(false), {icon:'x',iconOnly:true})}
           </View>
-          <ScrollView contentContainerStyle={s.sheetBody}>
+          <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
             <View style={s.nowCard}>
               <Feather name="activity" size={24} color={accent}/>
               <View style={s.flex}>
@@ -1617,7 +1628,7 @@ export default function App() {
                   <Text style={s.secondary}>{engine.labelText(current) || 'Pendiente de clasificación'}</Text>
                   {current.recording_id && <Text style={s.hint}>ISRC · {current.recording_id}</Text>}
                   {current.tempo!=null && <Text style={s.hint}>Tempo · {current.tempo} BPM</Text>}
-                  {button('Abrir en Spotify',()=>location.assign('https://open.spotify.com/track/'+current.spotify_uri!.slice(14)),{icon:'external-link'})}
+                  {panelButton('Abrir en Spotify',()=>location.assign('https://open.spotify.com/track/'+current.spotify_uri!.slice(14)),{icon:'external-link'})}
                 </>}
                 {Boolean(current.styles?.length) && <Text style={s.secondary}>{current.styles?.slice(0, 3).join(' · ')}</Text>}
               </View>
@@ -1631,7 +1642,7 @@ export default function App() {
                 <Text style={s.trackTitle}>¿Cómo la sientes?</Text>
                 <View style={s.footerOptions}>
                   {[['calma','Tranquila'],['energia','Intensa'],['auto','Automática']].map(([id,text]) =>
-                    <View key={id}>{button(text, () => void act('label', {id:current.id,energy:id}),
+                    <View key={id}>{panelButton(text, () => void act('label', {id:current.id,energy:id}),
                       {active:(graph.energy_label ?? 'auto') === id, disabled:busy})}</View>)}
                 </View>
                 <Text accessibilityLiveRegion="polite" style={s.secondary}>
@@ -1646,7 +1657,7 @@ export default function App() {
                 <TextInput accessibilityLabel="Mis ambientes" style={s.input}
                   placeholder="Fiesta latina, noche con amigos" placeholderTextColor={muted}
                   value={ambienceDraft} onChangeText={setAmbienceDraft} editable={!busy} maxLength={610} />
-                {button('Guardar ambientes', () => void act('ambience', {
+                {panelButton('Guardar ambientes', () => void act('ambience', {
                   id: current.id, ambiences: ambienceDraft.split(',').map(v => v.trim()).filter(Boolean),
                 }), {icon:'check', disabled:busy || ambienceDraft === graph.ambiences.join(', ')})}
               </>}
@@ -1665,11 +1676,11 @@ export default function App() {
                 </View>)}
               </View>
               {!selectedSpotify && !inApk && <>
-                {button(usePeriod ? 'Desactivar franja horaria' : 'Usar franja horaria', () => {
+                {panelButton(usePeriod ? 'Desactivar franja horaria' : 'Usar franja horaria', () => {
                   if (Platform.OS === 'web') globalThis.localStorage?.setItem(PERIOD_KEY, usePeriod ? 'no' : 'yes');
                   setUsePeriod(!usePeriod);
                 },{icon:'clock',active:usePeriod})}
-                <Text style={s.hint}>Opcional. DQueue puede guardar la franja local del dispositivo junto a cada escucha independiente y ajustar «Seguir» según tus elecciones. Al apagarla deja de usarla y de registrar franjas nuevas.</Text>
+                <Text style={s.hint}>Ajusta «Seguir» según la hora de tus escuchas. Al apagarlo, dejamos de registrar y usar estas franjas.</Text>
               </>}
             </>}
           </ScrollView>
@@ -1687,10 +1698,12 @@ const s = StyleSheet.create({
     borderWidth:1,borderColor:line,paddingVertical:12},
   menuHead:{flexDirection:'row',alignItems:'center',gap:10,paddingLeft:20,paddingRight:10,marginBottom:12},
   menuButton:{width:48,height:48,alignItems:'center',justifyContent:'center'},
-  menuBody:{paddingHorizontal:12,gap:4},
-  menuItem:{flexDirection:'row',alignItems:'center',minHeight:54,gap:16,paddingVertical:10,paddingHorizontal:16,borderRadius:22},
+  menuControl:{backgroundColor:raised,borderColor:'#6287c4',borderWidth:1,borderRadius:14},
+  menuBody:{paddingHorizontal:12,gap:9},
+  menuItem:{flexDirection:'row',alignItems:'center',minHeight:54,gap:12,paddingVertical:10,paddingHorizontal:14,
+    borderRadius:14,borderWidth:1,borderColor:'#607baa',backgroundColor:raised},
   menuText:{flex:1,color:ink,fontSize:16,fontWeight:'600'},
-  menuActive:{backgroundColor:raised},
+  menuActive:{backgroundColor:'#103653',borderColor:aqua},
   divider:{height:1,backgroundColor:line,marginHorizontal:14,marginVertical:10},
   menuVersion:{paddingHorizontal:28,paddingVertical:14},
   syncLine:{flexDirection:'row',alignItems:'center',gap:9,minHeight:28,paddingHorizontal:2},
@@ -1708,8 +1721,8 @@ const s = StyleSheet.create({
   spindle:{height:10,width:10,borderRadius:6,position:'absolute',backgroundColor:surface,borderWidth:2,borderColor:'#daeaff'},
   playRound:{height:44,width:44,borderRadius:22,backgroundColor:'#1a233e',alignItems:'center',justifyContent:'center'},
   safe:{flex:1,backgroundColor:surface},
-  shade:{flex:1,backgroundColor:'rgba(4,4,10,0.78)',alignItems:'center',justifyContent:'center',padding:16},
-  sheet:{width:'100%',maxWidth:464,maxHeight:'92%',padding:18,borderRadius:20,borderWidth:1,borderColor:line,backgroundColor:surface},
+  shade:{flex:1,backgroundColor:'rgba(4,4,10,0.78)',alignItems:'center',justifyContent:'center',padding:inApk?8:16},
+  sheet:{width:'100%',maxWidth:464,maxHeight:'92%',padding:inApk?12:18,borderRadius:20,borderWidth:1,borderColor:line,backgroundColor:surface},
   sheetBody:{gap:12,paddingBottom:6},
   meter:{height:5,width:'23%',borderRadius:4,backgroundColor:line,overflow:'hidden'},
   deviceLabel:{alignSelf:'center',color:accent,fontWeight:'700',fontSize:12},
@@ -1753,8 +1766,14 @@ const s = StyleSheet.create({
   searchInput:{minHeight:42,width:150,color:ink,fontSize:13},
   button:{minHeight:40,justifyContent:'center',alignItems:'center',paddingHorizontal:12,paddingVertical:7,
     borderRadius:8,flexDirection:'row',gap:8,backgroundColor:raised},
+  playerButton:{minHeight:48,minWidth:48,paddingHorizontal:9,backgroundColor:'#213760',
+    borderRadius:13,borderWidth:1,borderColor:'#698cca'},
+  panelButton:{alignSelf:'stretch',minWidth:48,minHeight:48,paddingVertical:10,paddingHorizontal:14,maxWidth:'100%',
+    backgroundColor:'#213760',borderWidth:1,borderColor:'#6287c4',borderRadius:13},
+  panelLabel:{fontSize:14,fontWeight:'700',flexShrink:1,textAlign:'center'},
+  panelPrimary:{borderColor:accent,borderRadius:13},
   iconButton:{width:inApk?48:40,minHeight:inApk?48:40,paddingHorizontal:0},
-  primary:{backgroundColor:accent,borderRadius:20},
+  primary:{backgroundColor:accent,borderRadius:20,borderColor:accent},
   pressed:{opacity:.76},
   hover:{backgroundColor:'#182d54'},
   selected:{backgroundColor:'#1e4984'},
