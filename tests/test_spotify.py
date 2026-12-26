@@ -59,3 +59,56 @@ def test_oauth_start_requires_loopback_and_rejects_mismatched_callback(tmp_path,
     assert "HttpOnly" in response.headers["set-cookie"]
     assert client.get("/api/spotify/callback?state=wrong&code=demo").status_code == 400
     assert client.get("/api/spotify/connect", headers={"Host": "example.test"}).status_code == 403
+
+
+def test_player_controls_use_only_the_authorized_device_api(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlsplit
+
+    from dqueue import spotify
+
+    calls = []
+
+    def respond(req):
+        if req.url.host == "accounts.spotify.com":
+            return httpx.Response(
+                200, json={"access_token": "test", "refresh_token": "test", "expires_in": 3600}
+            )
+        assert req.headers["authorization"] == "Bearer test"
+        calls.append((req.method, req.url.path, dict(req.url.params)))
+        return httpx.Response(204)
+
+    monkeypatch.setenv("DQUEUE_SPOTIFY_CLIENT_ID", "test")
+    client = TestClient(create_app(tmp_path / "test.sqlite3"), base_url="http://127.0.0.1:8000")
+    mock = SimpleNamespace(
+        Client=lambda **kw: httpx.Client(transport=httpx.MockTransport(respond), **kw)
+    )
+    monkeypatch.setattr(spotify, "httpx", mock)
+    url = "/api/spotify/control"
+    assert client.post(url, json={"action": "next"}).status_code == 401
+    location = client.get("/api/spotify/connect", follow_redirects=False).headers["location"]
+    state = parse_qs(urlsplit(location).query)["state"][0]
+    result = client.get(
+        "/api/spotify/callback", params={"state": state, "code": "test"}, follow_redirects=False
+    )
+    assert result.status_code == 303
+    uri = "spotify:track:" + "a" * 22
+    for action in ("previous", "pause", "resume", "next", "queue"):
+        payload = {"action": action}
+        if action == "queue":
+            payload["uri"] = uri
+        assert client.post(url, json=payload).json() == {"sent": True}
+    for invalid in (
+        {"action": "queue"},
+        {"action": "next", "uri": uri},
+        {"action": "anything"},
+        {"action": "queue", "uri": "bad"},
+    ):
+        assert client.post(url, json=invalid).status_code == 422
+    assert calls == [
+        ("POST", "/v1/me/player/previous", {}),
+        ("PUT", "/v1/me/player/pause", {}),
+        ("PUT", "/v1/me/player/play", {}),
+        ("POST", "/v1/me/player/next", {}),
+        ("POST", "/v1/me/player/queue", {"uri": uri}),
+    ]

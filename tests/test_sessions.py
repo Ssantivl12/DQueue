@@ -112,3 +112,15 @@ def test_mixed_session_is_volatile_and_rejects_evaluation(tmp_path):
     assert TestClient(create_app(db)).get(path).status_code == 404
     assert client.delete(path).status_code == 204
     assert client.get(path).status_code == 404
+
+
+def test_compact_action_matches_full_session_and_add_returns_updated_tracks(tmp_path):
+    client = TestClient(create_app(tmp_path / "state.sqlite3"))
+    state = start(client, [track("A"), track("B")])
+    path = f"/api/sessions/{state['id']}"
+    url = path + "/actions?compact=true"
+    change = client.post(url, json={"kind": "play", "id": 2, "revision": 0}).json()
+    assert "tracks" not in change
+    assert {**change, "tracks": state["tracks"]} == client.get(path).json()
+    added = client.post(url, json={"kind": "add", "revision": 1, "track": track("C")}).json()
+    assert len(added["tracks"]) == 3 and added == client.get(path).json()

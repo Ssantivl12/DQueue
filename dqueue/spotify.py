@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
+from typing import Literal
 from urllib.parse import urlencode, urlparse
 
 import httpx
@@ -38,6 +39,11 @@ class Connection:
 
 class PlayRequest(BaseModel):
     uris: list[str] = Field(min_length=1, max_length=40)
+
+
+class PlayerCommand(BaseModel):
+    action: Literal["pause", "resume", "next", "previous", "queue"]
+    uri: str | None = Field(default=None, pattern=r"^spotify:track:[A-Za-z0-9]{22}$")
 
 
 class PlaylistReference(BaseModel):
@@ -78,7 +84,7 @@ def _check(response: httpx.Response) -> None:
 
 
 def _track_data(item: dict) -> dict:
-    return item.get("item", item.get("track")) or {}
+    return item.get("item") or item.get("track") or {}
 
 
 def _import_track(item: dict, catalog: dict[str, Track]) -> Track | None:
@@ -101,12 +107,33 @@ def _import_track(item: dict, catalog: dict[str, Track]) -> Track | None:
         spotify_uri=track["uri"],
         recording_id=metadata.recording_id if metadata else None,
         tags=metadata.tags if metadata else [],
+        styles=metadata.styles if metadata else [],
         tempo=metadata.tempo if metadata else None,
         loudness=metadata.loudness if metadata else None,
         ab_loudness=metadata.ab_loudness if metadata else None,
         onset_rate=metadata.onset_rate if metadata else None,
         source_url=metadata.source_url if metadata else None,
     )
+
+
+def _library_playlist(data: Path, title: str, entries: list[dict | None]) -> ImportedPlaylist:
+    catalog: dict[str, Track] = {}
+    for path in (data / "demo.json", data / "private" / "enriched.json"):
+        if path.is_file():
+            for row in json.loads(path.read_text(encoding="utf-8"))["tracks"]:
+                item = Track.model_validate(row)
+                if item.recording_id:
+                    catalog[item.recording_id] = item
+    keys = {
+        isrc
+        for entry in entries
+        if entry
+        if (isrc := (_track_data(entry).get("external_ids") or {}).get("isrc"))
+    }
+    for code, features in read_features(isrcs=keys - set(catalog)).items():
+        catalog[code] = Track(title="Recording", artist="Artist", **features)
+    tracks = [track for entry in entries if entry and (track := _import_track(entry, catalog))]
+    return ImportedPlaylist(title=title, tracks=tracks, unavailable=len(entries) - len(tracks))
 
 
 def spotify_router(data: Path, purge_sessions: Callable[[], None]) -> APIRouter:
@@ -186,7 +213,10 @@ def spotify_router(data: Path, purge_sessions: Callable[[], None]) -> APIRouter:
                 "redirect_uri": redirect,
                 "code_challenge_method": "S256",
                 "code_challenge": challenge,
-                "scope": "playlist-read-private playlist-read-collaborative user-modify-playback-state",
+                "scope": (
+                    "playlist-read-private playlist-read-collaborative user-library-read "
+                    "user-modify-playback-state"
+                ),
             }
         )
         response = RedirectResponse(f"https://accounts.spotify.com/authorize?{query}", 303)
@@ -243,39 +273,38 @@ def spotify_router(data: Path, purge_sessions: Callable[[], None]) -> APIRouter:
                 if item
             ]
 
+    @router.get("/saved")
+    def saved(request: Request) -> ImportedPlaylist:
+        access = connection(request).access
+        with httpx.Client(headers={"Authorization": f"Bearer {access}"}, timeout=12) as client:
+            entries = list(_items(client, "me/tracks", 10_000))
+        return _library_playlist(data, "Tus canciones guardadas", entries)
+
     @router.get("/playlists/{playlist_id}")
     def playlist(request: Request, playlist_id: str) -> ImportedPlaylist:
         access = connection(request).access
         if not ID.fullmatch(playlist_id):
             raise HTTPException(422, "Identificador de playlist inválido.")
-        # Local, independently sourced features indexed by ISRC. Spotify fields
-        # are used to render entries, identify recordings and address playback.
-        catalog: dict[str, Track] = {}
-        for path in (data / "demo.json", data / "private" / "enriched.json"):
-            if path.is_file():
-                for row in json.loads(path.read_text())["tracks"]:
-                    item = Track.model_validate(row)
-                    if item.recording_id:
-                        catalog[item.recording_id] = item
         with httpx.Client(headers={"Authorization": f"Bearer {access}"}, timeout=12) as client:
             response = client.get(f"{API_ROOT}/playlists/{playlist_id}", params={"fields": "name"})
             _check(response)
             entries = list(_items(client, f"playlists/{playlist_id}/items", 10_000))
-        keys = {
-            tags.get("isrc")
-            for entry in entries
-            if entry
-            if (tags := _track_data(entry).get("external_ids"))
-        }
-        for code, features in read_features(isrcs=keys - set(catalog)).items():
-            catalog[code] = Track(title="Recording", artist="Artist", **features)
-        tracks = [track for entry in entries if entry and (track := _import_track(entry, catalog))]
-        unavailable = len(entries) - len(tracks)
-        if not tracks:
+        result = _library_playlist(data, response.json()["name"], entries)
+        if not result.tracks:
             raise HTTPException(422, "Spotify no devolvió pistas reproducibles en esa playlist.")
-        return ImportedPlaylist(
-            title=response.json()["name"], tracks=tracks, unavailable=unavailable
-        )
+        return result
+
+    @router.post("/control")
+    def control(request: Request, command: PlayerCommand) -> dict[str, bool]:
+        access = connection(request).access
+        if (command.action == "queue") != (command.uri is not None):
+            raise HTTPException(422, "Solo añadir a la cola requiere una pista.")
+        endpoint = "play" if command.action == "resume" else command.action
+        method = "PUT" if endpoint in {"play", "pause"} else "POST"
+        params = {"uri": command.uri} if command.uri else None
+        with httpx.Client(headers={"Authorization": f"Bearer {access}"}, timeout=12) as client:
+            _check(client.request(method, f"{API_ROOT}/me/player/{endpoint}", params=params))
+        return {"sent": True}
 
     @router.post("/play")
     def play(request: Request, selection: PlayRequest) -> dict[str, bool]:
