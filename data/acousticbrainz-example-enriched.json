@@ -1,0 +1,236 @@
+{
+  "title": "Mi playlist",
+  "tracks": [
+    {
+      "title": "Organito de la Tarde",
+      "artist": "Trio Hugo Diaz",
+      "recording_id": "6df2d3b5-25e1-4d4c-a196-0404990a93ec",
+      "tempo": 117.29156,
+      "onset_rate": 3.76105,
+      "ab_loudness": 0.80639,
+      "source_url": "https://acousticbrainz.org/6df2d3b5-25e1-4d4c-a196-0404990a93ec"
+    },
+    {
+      "title": "Cuandollora la milonga (reverb)",
+      "artist": "Florindo Sassone - Instrumental",
+      "recording_id": "45d3af02-af30-4a63-a63a-7bf7d9c5d063",
+      "tempo": 119.66003,
+      "onset_rate": 2.91489,
+      "ab_loudness": 0.71726,
+      "source_url": "https://acousticbrainz.org/45d3af02-af30-4a63-a63a-7bf7d9c5d063"
+    },
+    {
+      "title": "Colors And The Kids",
+      "artist": "Cat Power",
+      "recording_id": "099b148e-fe99-4b79-be6e-5078e4bb7415",
+      "tempo": 119.05269,
+      "onset_rate": 1.88671,
+      "ab_loudness": 0.05091,
+      "tags": [
+        "mood_acoustic",
+        "mood_relaxed"
+      ],
+      "source_url": "https://acousticbrainz.org/099b148e-fe99-4b79-be6e-5078e4bb7415"
+    },
+    {
+      "title": "You Look Like I Need a Drink",
+      "artist": "Against Me!",
+      "recording_id": "4ad2ca2d-5a12-4142-8371-e402b3401be8",
+      "tempo": 143.77779,
+      "onset_rate": 3.37552,
+      "ab_loudness": 0.91646,
+      "tags": [
+        "mood_aggressive"
+      ],
+      "source_url": "https://acousticbrainz.org/4ad2ca2d-5a12-4142-8371-e402b3401be8"
+    },
+    {
+      "title": "All the Small Things",
+      "artist": "blink-182",
+      "recording_id": "f36d9818-019b-4379-ad13-5080feb9ad8a",
+      "tempo": 147.88936,
+      "onset_rate": 2.12538,
+      "ab_loudness": 0.93225,
+      "tags": [
+        "mood_electronic",
+        "mood_happy",
+        "mood_relaxed"
+      ],
+      "source_url": "https://acousticbrainz.org/f36d9818-019b-4379-ad13-5080feb9ad8a"
+    }
+  ],
+  "coverage": [
+    {
+      "row": 1,
+      "identity": "provided_mbid",
+      "has_features": true,
+      "analysis": {
+        "mbid": "6df2d3b5-25e1-4d4c-a196-0404990a93ec",
+        "aggregation": "median",
+        "requested": 4,
+        "counts": {
+          "tempo": 2,
+          "onset_rate": 2,
+          "ab_loudness": 2,
+          "acoustic": 2,
+          "aggressive": 2,
+          "electronic": 2,
+          "happy": 2,
+          "party": 2,
+          "relaxed": 2,
+          "sad": 2
+        },
+        "moods": {
+          "acoustic": 0.71994,
+          "aggressive": 0.03383,
+          "electronic": 0.18892,
+          "happy": 0.04881,
+          "party": 0.05958,
+          "relaxed": 0.58934,
+          "sad": 0.66339
+        },
+        "disputed": [],
+        "partial_failure": false
+      }
+    },
+    {
+      "row": 2,
+      "identity": "provided_mbid",
+      "has_features": true,
+      "analysis": {
+        "mbid": "45d3af02-af30-4a63-a63a-7bf7d9c5d063",
+        "aggregation": "median",
+        "requested": 4,
+        "counts": {
+          "tempo": 1,
+          "onset_rate": 1,
+          "ab_loudness": 1,
+          "acoustic": 1,
+          "aggressive": 1,
+          "electronic": 1,
+          "happy": 1,
+          "party": 1,
+          "relaxed": 1,
+          "sad": 1
+        },
+        "moods": {
+          "acoustic": 0.59118,
+          "aggressive": 0.00724,
+          "electronic": 0.091,
+          "happy": 0.32171,
+          "party": 0.10802,
+          "relaxed": 0.19135,
+          "sad": 0.72663
+        },
+        "disputed": [],
+        "partial_failure": false
+      }
+    },
+    {
+      "row": 3,
+      "identity": "provided_mbid",
+      "has_features": true,
+      "analysis": {
+        "mbid": "099b148e-fe99-4b79-be6e-5078e4bb7415",
+        "aggregation": "median",
+        "requested": 4,
+        "counts": {
+          "tempo": 4,
+          "onset_rate": 4,
+          "ab_loudness": 4,
+          "acoustic": 4,
+          "aggressive": 4,
+          "electronic": 4,
+          "happy": 4,
+          "party": 4,
+          "relaxed": 4,
+          "sad": 4
+        },
+        "moods": {
+          "acoustic": 0.98453,
+          "aggressive": 0.00448,
+          "electronic": 0.03007,
+          "happy": 0.15469,
+          "party": 0.00235,
+          "relaxed": 0.99018,
+          "sad": 0.72077
+        },
+        "disputed": [
+          "acoustic",
+          "electronic"
+        ],
+        "partial_failure": false
+      }
+    },
+    {
+      "row": 4,
+      "identity": "provided_mbid",
+      "has_features": true,
+      "analysis": {
+        "mbid": "4ad2ca2d-5a12-4142-8371-e402b3401be8",
+        "aggregation": "median",
+        "requested": 4,
+        "counts": {
+          "tempo": 4,
+          "onset_rate": 4,
+          "ab_loudness": 4,
+          "acoustic": 4,
+          "aggressive": 4,
+          "electronic": 4,
+          "happy": 4,
+          "party": 4,
+          "relaxed": 4,
+          "sad": 4
+        },
+        "moods": {
+          "acoustic": 0.00352,
+          "aggressive": 0.98924,
+          "electronic": 0.20786,
+          "happy": 0.32293,
+          "party": 0.3425,
+          "relaxed": 0.05855,
+          "sad": 0.04788
+        },
+        "disputed": [
+          "aggressive",
+          "electronic",
+          "relaxed"
+        ],
+        "partial_failure": false
+      }
+    },
+    {
+      "row": 5,
+      "identity": "provided_mbid",
+      "has_features": true,
+      "analysis": {
+        "mbid": "f36d9818-019b-4379-ad13-5080feb9ad8a",
+        "aggregation": "median",
+        "requested": 4,
+        "counts": {
+          "tempo": 4,
+          "onset_rate": 4,
+          "ab_loudness": 4,
+          "acoustic": 4,
+          "aggressive": 4,
+          "electronic": 4,
+          "happy": 4,
+          "party": 4,
+          "relaxed": 4,
+          "sad": 4
+        },
+        "moods": {
+          "acoustic": 0.09559,
+          "aggressive": 0.0,
+          "electronic": 0.97939,
+          "happy": 0.92008,
+          "party": 2e-05,
+          "relaxed": 0.80882,
+          "sad": 0.05037
+        },
+        "disputed": [],
+        "partial_failure": false
+      }
+    }
+  ]
+}

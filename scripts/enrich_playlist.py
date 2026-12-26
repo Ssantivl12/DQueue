@@ -7,40 +7,63 @@ import os
 import re
 import time
 import unicodedata
+from math import isfinite
 from pathlib import Path
+from statistics import median
 from uuid import UUID
 
 import httpx
 
-from dqueue.catalog import read_features
+from dqueue.catalog import ISRC, MOODS, read_features
+from dqueue.sequence import Track
 
-MOODS = ("acoustic", "aggressive", "electronic", "happy", "party", "relaxed", "sad")
 
+def acoustic_features(client: httpx.Client, mbid: str, samples: int = 4) -> dict:
+    """Aggregate up to four submissions of the same independent recording."""
+    query = ";".join(f"{mbid}:{offset}" for offset in range(samples))
+    values = {}
+    errors = []
 
-def acoustic_features(client: httpx.Client, mbid: str) -> dict:
-    base = f"https://acousticbrainz.org/api/v1/{mbid}"
-    output = {}
+    def collect(key, value, minimum, maximum):
+        if isinstance(value, (int, float)) and isfinite(value) and minimum <= value <= maximum:
+            values.setdefault(key, []).append(value)
+
     for kind in ("low-level", "high-level"):
-        response = client.get(f"{base}/{kind}")
-        if response.status_code == 404:
+        try:
+            response = client.get(
+                f"https://acousticbrainz.org/api/v1/{kind}", params={"recording_ids": query}
+            )
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            errors.append(exc)
             continue
-        response.raise_for_status()
-        payload = response.json()
-        if kind == "low-level":
-            tempo = payload.get("rhythm", {}).get("bpm")
-            if isinstance(tempo, (float, int)) and 0 < tempo <= 500:
-                output["tempo"] = round(tempo, 1)
-        else:
-            high = payload.get("highlevel", {})
-            labels = [
-                f"mood_{mood}"
-                for mood in MOODS
-                if high.get(f"mood_{mood}", {}).get("all", {}).get(mood, 0) >= 0.75
-            ]
-            if labels:
-                output["tags"] = labels
+        for entry in response.json().get(mbid, {}).values():
+            rhythm = entry.get("rhythm") or {}
+            collect("tempo", rhythm.get("bpm"), 35, 260)
+            collect("onset_rate", rhythm.get("onset_rate"), 0, float("inf"))
+            collect("ab_loudness", (entry.get("lowlevel") or {}).get("average_loudness"), 0, 1)
+            for mood in MOODS:
+                data = (entry.get("highlevel") or {}).get(f"mood_{mood}") or {}
+                collect(mood, (data.get("all") or {}).get(mood), 0, 1)
+    if not values and errors:
+        raise errors[0]
+    output = {k: round(median(v), 5) for k, v in values.items() if k not in MOODS}
+    labels = [f"mood_{m}" for m in MOODS if m in values and median(values[m]) >= 0.75]
+    if labels:
+        output["tags"] = labels
     if output:
         output["source_url"] = f"https://acousticbrainz.org/{mbid}"
+    output["analysis"] = {
+        "mbid": mbid,
+        "aggregation": "median",
+        "requested": samples,
+        "counts": {key: len(v) for key, v in values.items()},
+        "moods": {m: round(median(values[m]), 5) for m in MOODS if m in values},
+        "disputed": [m for m in MOODS if m in values and min(values[m]) < 0.75 <= max(values[m])],
+        "partial_failure": bool(errors),
+    }
     return output
 
 
@@ -101,12 +124,31 @@ def main() -> None:
         action="store_true",
         help="Try exact title/artist matches where there is no MBID/ISRC.",
     )
+    parser.add_argument("--samples", type=int, choices=range(1, 5), default=4)
+    parser.add_argument(
+        "--offline", action="store_true", help="Only use verified local catalog data."
+    )
+    parser.add_argument(
+        "--complete-local",
+        action="store_true",
+        help="Fetch independent AcousticBrainz data for local rows missing tags.",
+    )
     args = parser.parse_args()
-    contact = os.environ.get("DQUEUE_DATA_CONTACT", "")
     with args.input.open(encoding="utf-8-sig", newline="") as csv_file:
-        rows = list(csv.DictReader(csv_file))
+        rows = [
+            {
+                key: " ".join(unicodedata.normalize("NFC", value or "").split())
+                for key, value in row.items()
+                if key is not None
+            }
+            for row in csv.DictReader(csv_file)
+        ]
     if not rows or not {"title", "artist"} <= rows[0].keys():
         parser.error("CSV must contain at least one row with title and artist columns.")
+    offline = args.offline or any(row.get("spotify_uri") for row in rows)
+    contact = "" if offline else os.environ.get("DQUEUE_DATA_CONTACT", "")
+    if args.input.resolve() == args.output.resolve():
+        parser.error("Choose a JSON output separate from the source CSV.")
 
     def code(row: dict) -> str:
         return row.get("isrc", "").strip().upper().replace("-", "")
@@ -130,22 +172,52 @@ def main() -> None:
     ) as client:
         for i, row in enumerate(rows, start=1):
             track = {"title": row["title"].strip(), "artist": row["artist"].strip()}
-            if not all(track.values()):
-                parser.error(f"Row {i} needs both title and artist.")
+            if not all(track.values()) or any(len(v) > 300 for v in track.values()):
+                audit.append(
+                    {"row": i, "identity": "rejected_missing_or_long_text", "has_features": False}
+                )
+                continue
+            styles = list(
+                dict.fromkeys(
+                    s.strip().casefold() for s in row.get("styles", "").split("|") if s.strip()
+                )
+            )
+            if styles:
+                track["styles"] = styles[:64]
             mbid, isrc = (row.get(key, "").strip() for key in ("mbid", "isrc"))
             status = "provided_mbid" if mbid else "missing_identifier"
             try:
                 local_ref = str(UUID(mbid)) if mbid else code(row)
             except ValueError:
                 local_ref = ""
+            if row.get("spotify_uri") and not re.fullmatch(
+                "spotify:track:[a-zA-Z0-9]{22}", row["spotify_uri"]
+            ):
+                audit.append({"row": i, "identity": "rejected_playback_uri", "has_features": False})
+                continue
+            if row.get("spotify_uri"):
+                track["spotify_uri"] = row["spotify_uri"].strip()
+            resolved = bulk.get(local_ref, {}).get("recording_id", local_ref)
+            if mbid and isrc and code(row) in bulk and bulk[code(row)]["recording_id"] != resolved:
+                tracks.append(track)
+                audit.append(
+                    {"row": i, "identity": "conflicting_identifiers", "has_features": False}
+                )
+                continue
+            if isrc and not ISRC.fullmatch(code(row)):
+                tracks.append(track)
+                audit.append({"row": i, "identity": "invalid_identifier", "has_features": False})
+                continue
+            if isrc and not mbid and not contact:
+                track["recording_id"] = code(row)
+                status = "provided_isrc"
             if local_ref in bulk:
                 track.update(bulk[local_ref])
+                if styles:
+                    track["styles"] = styles[:64]
                 track["recording_id"] = code(row) or track["recording_id"]
-                if row.get("spotify_uri"):
-                    track["spotify_uri"] = row["spotify_uri"].strip()
-                tracks.append(track)
-                audit.append({"row": i, "identity": "local_catalog", "has_features": True})
-                continue
+                status = "local_catalog"
+                mbid = bulk[local_ref]["recording_id"]
             try:
                 if mbid:
                     mbid = str(UUID(mbid))
@@ -161,25 +233,60 @@ def main() -> None:
                     if key not in titles:
                         titles[key] = find_title(client, *key)
                     mbid, status = titles[key]
-                if row.get("spotify_uri"):
-                    track["spotify_uri"] = row["spotify_uri"].strip()
-                if mbid:
+                if mbid and status != "unique_title_artist":
+                    track["recording_id"] = code(row) or mbid
+                if (
+                    not offline
+                    and mbid
+                    and (local_ref not in bulk or (args.complete_local and not track.get("tags")))
+                ):
                     if mbid not in cache:
-                        cache[mbid] = acoustic_features(client, mbid)
-                    track.update(cache[mbid])
-                    track["recording_id"] = isrc or mbid
+                        cache[mbid] = acoustic_features(client, mbid, args.samples)
+                    for key, value in cache[mbid].items():
+                        if track.get(key) in (None, []):
+                            track[key] = value
             except ValueError:
                 status = "invalid_identifier"
             except httpx.HTTPError as error:
                 status = "request_failed"
                 print(f"Row {i}: {type(error).__name__}", flush=True)
             tracks.append(track)
-            audit.append({"row": i, "identity": status, "has_features": "source_url" in track})
-    result = {"title": args.title, "tracks": tracks, "coverage": audit}
+            audit.append(
+                {
+                    "row": i,
+                    "identity": status,
+                    "has_features": "source_url" in track,
+                    "analysis": track.pop("analysis", None),
+                }
+            )
+    if not tracks:
+        parser.error("No usable tracks. Check title, artist and playback URI.")
+    if len(tracks) > 10_000 or not 0 < len(args.title) <= 200:
+        parser.error("DQueue supports up to 10,000 occurrences and a title of 1 to 200 characters.")
+    for track in tracks:
+        Track.model_validate(track)
+    result = {
+        "title": args.title,
+        "tracks": tracks,
+        "coverage": audit,
+        "summary": {
+            "input_rows": len(rows),
+            "accepted": len(tracks),
+            "rejected": len(rows) - len(tracks),
+            "offline": offline,
+            "with_styles": sum(bool(t.get("styles")) for t in tracks),
+        },
+    }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-    print(f"{sum(row['has_features'] for row in audit)}/{len(audit)} recordings with features.")
-    if not contact and any(row["identity"] == "missing_identifier" for row in audit):
+    staging = args.output.with_name(args.output.name + ".next")
+    staging.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    staging.replace(args.output)
+    print(f"{sum(row['has_features'] for row in audit)}/{len(audit)} rows with catalog features.")
+    if (
+        not offline
+        and not contact
+        and any(row["identity"] in ("missing_identifier", "provided_isrc") for row in audit)
+    ):
         print("Optional MusicBrainz lookups require DQUEUE_DATA_CONTACT.")
 
 
