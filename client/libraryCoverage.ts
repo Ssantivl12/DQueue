@@ -1,0 +1,323 @@
+import {identity, scanPage, SpotifyError} from './androidSpotify';
+import {fingerprints, index, normalizeISRC, resolveRecording, type Gap} from './phoneQueue';
+import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts} from './phoneStore';
+
+type Song = {id:string; code:string|null; name:string;title:string;artist:string;uri:string|null};
+type Source = {id:string; name:string; songs:Song[]; snapshot?:string; problem?:string};
+type Recording = Song & {features:number; labeled:boolean; days:number; ref:string};
+export type Report = Awaited<ReturnType<typeof scan>>;
+
+function trackId(track:any):string {
+  return /^[a-zA-Z0-9]{22}$/.test(track?.id) ? track.id :
+    /^spotify:track:[a-zA-Z0-9]{22}$/.test(track?.uri) ? track.uri.slice(14) : '';
+}
+
+function summarize(songs:Recording[]) {
+  return {total:songs.length, acoustic:songs.filter(t=>t.features>0).length,
+    full:songs.filter(t=>t.features===3).length, labels:songs.filter(t=>t.labeled).length};
+}
+
+async function readAll(id:string, signal:AbortSignal, consume:(row:any)=>void, progress:(message:string)=>void) {
+  let offset=0, total:number|undefined;
+  for (;;) {
+    if (signal.aborted) throw new Error('Lectura cancelada.');
+    const page = await scanPage(id,offset,signal).catch(async error=>{
+      if (!(error instanceof SpotifyError) || error.status!==429 ||
+          !(error.retryAfter>0 && error.retryAfter<=60) || signal.aborted) throw error;
+      progress('Pausa de Spotify · '+Math.ceil(error.retryAfter)+' s');
+      await new Promise<void>(resolve=>{
+        const finish=()=>{clearTimeout(timer); signal.removeEventListener('abort',finish); resolve();};
+        const timer=setTimeout(finish,Math.ceil(error.retryAfter)*1000);
+        signal.addEventListener('abort',finish);
+      });
+      if (signal.aborted) throw error;
+      return scanPage(id,offset,signal);
+    });
+    if (!Array.isArray(page?.items) || (page.offset!=null && page.offset!==offset))
+      return 'Respuesta incompleta';
+    if (total==null) total=page.total;
+    if (total!==page.total) return 'La lista cambió durante la lectura';
+    for (const row of page.items) consume(row);
+    offset+=page.items.length;
+    progress(offset+(total!=null?' de '+total:'')+' entradas');
+    if (page.next===null) return total==null || offset===total ? undefined : 'Faltan entradas';
+    if (!page.next || !page.items.length || (total!=null && offset>=total)) return 'Paginación incompleta';
+    const next = new URL(page.next).searchParams.get('offset');
+    if (next===null || Number(next)!==offset) return 'Paginación interrumpida';
+  }
+}
+
+type Batch={songs:Song[];skipped:number;snapshot?:string;problem?:string};
+type List={id:string;name:string;snapshot?:string};
+const pending=new Map<string,{result:Promise<Batch>;listeners:Set<(text:string)=>void>}>();
+export const recentLists=()=>cached<List[]>('lists');
+let notifyLists:((lists:List[])=>void)|undefined;
+export let updateLibrary:((lists:List[])=>void)|undefined;
+
+async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,progress:(s:string)=>void) {
+  const owner=identity()?.owner;
+  if (!owner || signal.aborted) throw new Error('Lectura cancelada.');
+  const key=owner+'|'+id;
+  const running=pending.get(key);
+  if (running) {
+    running.listeners.add(progress);
+    try {return await running.result;} finally {running.listeners.delete(progress);}
+  }
+  const listeners=new Set([progress]);
+  const batch:Batch={songs:[],skipped:0,snapshot};
+  const result=readAll(id,signal,row=>{
+    const t=row?.item ?? row?.track;
+    if (t?.type!=='track' || t.is_local || row.is_local) {batch.skipped++;return;}
+    const track=trackId(t) || trackId(t.linked_from), code=normalizeISRC(t.external_ids?.isrc);
+    if (!track && !code) {batch.skipped++;return;}
+    const title=String(t.name || 'Sin título').slice(0,300);
+    const artist=t.artists?.map((a:{name:string})=>a.name).join(', ').slice(0,300) || '';
+    const uri=t.is_playable!==false && /^spotify:track:[a-zA-Z0-9]{22}$/.test(t.uri) ? t.uri : null;
+    batch.songs.push({id:track,code,title,artist,uri,name:title+(artist?' · '+artist:'')});
+  },s=>listeners.forEach(fn=>fn(s))).then(async problem=>{
+    if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+    batch.problem=problem;
+    if (!problem) await cache(id,batch).catch(()=>{});
+    return batch;
+  }).catch(async error=>{
+    if (error instanceof SpotifyError && [403,404].includes(error.status) && owner===identity()?.owner)
+      await cache(id,null).catch(()=>{});
+    throw error;
+  }).finally(()=>pending.delete(key));
+  pending.set(key,{result,listeners});
+  return result;
+}
+
+export async function openMusic(choice:List|undefined,progress:(s:string)=>void,signal:AbortSignal) {
+  const owner=identity()?.owner;
+  const id=choice?.id ?? 'saved';
+  progress('Abriendo tu música…');
+  const hit=await cached<Batch>(id).catch(()=>undefined);
+  let batch=hit;
+  if (!hit || (choice?.snapshot && choice.snapshot!==hit.snapshot)) {
+    progress('Cargando desde Spotify…');
+    batch=await tracksFor(id,choice?.snapshot,signal,progress);
+  }
+  if (!batch || batch.problem) throw new Error('La lista cambió durante la lectura. Actualiza e inténtalo de nuevo.');
+  if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+  progress('Preparando tu cola…');
+  const known=batch.songs.some(t=>!t.code) ? await cached<Map<string,string>>('codes').catch(()=>undefined) : undefined;
+  const tracks=batch.songs.flatMap(t=>t.uri ? [{
+    title:t.title,artist:t.artist || 'Desconocido',recording_id:t.code ?? known?.get(t.id) ?? null,spotify_uri:t.uri,
+    tags:[], tempo:null,loudness:null,audio_url:null,source_url:null,license:null,seconds:null,
+  }]:[]);
+  return {tracks,unavailable:batch.skipped+batch.songs.length-tracks.length};
+}
+
+async function dateGaps(owner:string, gaps:Recording[], complete:boolean, signal:AbortSignal) {
+  const previous=await missingSince();
+  const times=complete ? new Map<string,number>() : new Map(previous);
+  const now=Date.now();
+  const localKeys=await fingerprints(gaps.map(song=>song.code ?? song.id),signal,owner);
+  for (const song of gaps) {
+    const key=btoa(String.fromCharCode(...localKeys.get(song.code ?? song.id)!.match(/../g)!.map(pair=>parseInt(pair,16))));
+    const since=Math.min(previous.get(key) ?? now,now);
+    song.days=Math.floor((now-since)/86400000);
+    times.set(key,since);
+  }
+  if (!signal.aborted && identity()?.owner===owner) await rememberMissing(times);
+}
+
+async function scan(signal:AbortSignal, progress:(text:string)=>void, incremental:boolean, supplied?:List[]) {
+  const owner=identity()?.owner;
+  if (!owner) throw new Error('Inicia sesión en Spotify.');
+  progress('Abriendo el catálogo local…');
+  const ready=index().catch(()=>null);
+  const sources:Source[]=[{id:'saved',name:'Canciones que te gustan',songs:[]}];
+  const lists=new Set<string>(), codes=new Map<string,string>();
+  let retryMs=0, skipped=0, occurrences=0, invalidLists=0;
+  let stopped='', listProblem:string|undefined;
+
+  async function collect(id:string, label:string, consume:(row:any)=>void) {
+    progress(label+'…');
+    try {
+      return await readAll(id,signal,consume,message=>progress(label+' · '+message));
+    } catch (error) { return problemFor(error); }
+  }
+  function problemFor(error:unknown) {
+      if (signal.aborted) throw new Error('Lectura cancelada.');
+      if (error instanceof SpotifyError && [403,404].includes(error.status))
+        return error.status===403 ? 'Sin permiso' : 'No disponible';
+      if (error instanceof SpotifyError && error.status===429 && Number.isFinite(error.retryAfter))
+        retryMs=error.retryAfter*1000;
+      stopped=error instanceof SpotifyError ? error.message : 'Lectura interrumpida. Revisa tu conexión.';
+      return 'Lectura interrumpida';
+  }
+
+  function addList(row:any) {
+    if (!/^[a-zA-Z0-9]{22}$/.test(row?.id)) { invalidLists++; return; }
+    if (lists.has(row.id)) { invalidLists++; return; }
+    lists.add(row.id);
+    sources.push({id:row.id,snapshot:typeof row.snapshot_id==='string' ? row.snapshot_id : undefined,name:String(row.name || 'Sin título').slice(0,200),songs:[]});
+  }
+  if (supplied) for (const row of supplied) addList({...row,snapshot_id:row.snapshot});
+  else listProblem=await collect('lists','Buscando playlists',addList);
+  const choices=sources.slice(1).map(({id,name,snapshot})=>({id,name,snapshot}));
+  if (!signal.aborted && identity()?.owner===owner && !listProblem) {
+    notifyLists?.(choices);
+    await cache('lists',choices).catch(()=>{});
+    await pruneCache(new Set(['lists','saved','codes',...lists])).catch(()=>{});
+  }
+  let unchanged=0;
+  for (const [i,source] of sources.entries()) {
+    if (signal.aborted) throw new Error('Lectura cancelada.');
+    if (stopped) {source.problem='Sin leer';continue;}
+    const label=(i+1)+' de '+sources.length+' · '+source.name;
+    progress(label);
+    try {
+      const hit=incremental && source.snapshot ? await cached<Batch>(source.id).catch(()=>undefined) : undefined;
+      const reuse=hit && source.snapshot===hit.snapshot;
+      const batch=reuse ? hit : await tracksFor(source.id,source.snapshot,signal,msg=>progress(label+' · '+msg));
+      if (reuse) unchanged++;
+      source.songs=batch.songs;
+      source.problem=batch.problem;
+      skipped+=batch.skipped;
+      occurrences+=batch.songs.length;
+      for (const t of batch.songs) if (t.id && t.code) codes.set(t.id,t.code);
+    } catch(error) {source.problem=problemFor(error);}
+  }
+
+  progress('Comprobando grabaciones…');
+  const bytes=await ready;
+  if (!bytes) throw new Error('No se pudo abrir el catálogo local.');
+  const aliases=new Map<string,string>();
+  for (const source of sources) for (const t of source.songs) {
+    if (!t.code && codes.has(t.id)) aliases.set(t.id,codes.get(t.id)!);
+  }
+  if (!stopped && !listProblem) await cache('codes',aliases).catch(()=>{});
+  const updates=await catalog();
+  const keys=await fingerprints(sources.flatMap(s=>s.songs.map(t=>t.code ?? codes.get(t.id) ?? t.id)),signal);
+  const requests:Gap[]=[];
+  const unique=new Map<string,Recording>();
+  const breakdown=sources.map(source=>{
+    const local=new Set<Recording>();
+    for (const song of source.songs) {
+      const code=song.code ?? codes.get(song.id) ?? null;
+      const key=code ?? song.id;
+      let record=unique.get(key);
+      if (!record) {
+        const ref=keys.get(key)!;
+        const {gap,hit}=resolveRecording(bytes,code,ref,updates);
+        if (gap) requests.push(gap);
+        const features=hit ? [hit.tempo,hit.ab_loudness,hit.onset_rate].filter(v=>v!=null).length : 0;
+        record={...song,code,ref,features,labeled:!!hit?.tags.length,days:0};
+        unique.set(key,record);
+      }
+      local.add(record);
+    }
+    return {name:source.name,problem:source.problem,...summarize([...local])};
+  });
+  const songs=[...unique.values()];
+  const complete=!invalidLists && !listProblem && !breakdown.some(row=>row.problem);
+  const missing=songs.filter(t=>!t.features);
+  progress('Revisando pendientes…');
+  let warning='';
+  try { await dateGaps(owner,missing,complete,signal); }
+  catch { warning='No se pudo guardar la antigüedad de los pendientes en este teléfono.'; }
+  if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+  if (songs.length || complete) {
+    try {
+      const totals=summarize(songs);
+      const read=breakdown.slice(1).filter(row=>!row.problem).length;
+      await saveCounts({...totals,duplicates:occurrences-songs.length,skipped,lists:lists.size,read,complete,measured:Date.now()});
+      await queueResearch(requests);
+    }
+    catch { warning+=' No se pudieron guardar los pendientes para sincronizar.'; }
+  }
+  return {...summarize(songs), duplicates:occurrences-songs.length, skipped,
+    noCode:songs.filter(t=>!t.code).length, missing:missing.sort((a,b)=>b.days-a.days),
+    partial:songs.filter(t=>t.features>0 && t.features<3),
+    unchanged,unlabeled:songs.filter(t=>!t.labeled), complete, stopped, retryMs, warning, listProblem, invalidLists, breakdown};
+}
+
+
+let currentRead:{incremental:boolean;controller:AbortController; result:Promise<Report>; listeners:Set<(text:string)=>void>}|undefined;
+
+export async function measureLibrary(signal:AbortSignal, progress:(text:string)=>void,incremental=false,supplied?:List[]):Promise<Report> {
+  if (!incremental && currentRead?.incremental) {
+    currentRead.controller.abort();
+    await currentRead.result.catch(()=>{});
+  }
+  if (signal.aborted) throw new Error('Lectura cancelada.');
+  if (!currentRead) {
+    const controller=new AbortController(), listeners=new Set<(text:string)=>void>();
+    const result=scan(controller.signal,text=>listeners.forEach(fn=>fn(text)),incremental,supplied).then(async report=>{
+      const delay=report.stopped || report.warning || report.listProblem ? 15*60000 : 86400000;
+      if (!controller.signal.aborted) {
+        const planned=Date.now()+Math.max(delay,report.retryMs);
+        const prior=incremental ? await nextScan() : 0;
+        await planScan(prior && !report.retryMs ? Math.min(prior,planned) : planned);
+      }
+      return report;
+    }).finally(()=>{currentRead=undefined;});
+    currentRead={incremental,controller,result,listeners};
+  }
+  const job=currentRead;
+  job.listeners.add(progress);
+  progress('Revisando la biblioteca…');
+  const cancel=()=>job.controller.abort();
+  signal.addEventListener('abort',cancel);
+  return job.result.finally(()=>{job.listeners.delete(progress); signal.removeEventListener('abort',cancel);});
+}
+
+export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fresh:boolean)=>void) {
+  const owner=identity()?.owner;
+  const stop=new AbortController();
+  let timer:ReturnType<typeof setTimeout>,checking=false,last=0,retryAt=0;
+  const current=()=>!stop.signal.aborted && !!owner && identity()?.owner===owner;
+  let fresh=false;
+  notifyLists=lists=>{if (current()) {fresh=true;onLists(lists,true);}};
+  recentLists().then(lists=>{if (lists && current() && !fresh) onLists(lists,false);}).catch(()=>{});
+  function schedule(wait:number) {
+    clearTimeout(timer);
+    if (current()) timer=setTimeout(()=>check(),Math.min(86400000,Math.max(wait,500)));
+  }
+  function wake() {
+    clearTimeout(timer);
+    if (!document.hidden && navigator.onLine) timer=setTimeout(()=>check(true),250);
+  }
+  updateLibrary=lists=>{void check(true,lists);};
+  async function check(trigger=false,supplied?:List[]) {
+    if (!current() || checking || document.hidden) return;
+    if (!navigator.onLine) { notify('Biblioteca pendiente de conexión'); return; }
+    checking=true;
+    let wait=900000;
+    try {
+      const due=await nextScan();
+      if (!current()) return;
+      if (retryAt>Date.now()) { wait=retryAt-Date.now(); return; }
+      if (!supplied && due>Date.now() && (!trigger || Date.now()-last<300000)) {
+        wait=due-Date.now();
+        notify('Próxima revisión automática · '+new Date(due).toLocaleString('es'));
+        return;
+      }
+      last=Date.now();
+      const result=await measureLibrary(stop.signal,text=>{ if(current()) notify(text); },due>last,supplied);
+      if (!current()) return;
+      retryAt=Date.now()+result.retryMs;
+      wait=(await nextScan())-Date.now();
+      notify((result.complete?'Biblioteca revisada':'Lectura parcial')+(' · '+result.total+' únicas · '+result.acoustic+' con acústica · '+result.labels+' con ánimo')+
+        (result.warning ? ' · '+result.warning : ''));
+    } catch {
+      if (current()) notify('Revisión pendiente · reintento automático');
+    } finally {
+      checking=false;
+      schedule(wait);
+    }
+  }
+  window.addEventListener('online',wake);
+  document.addEventListener('visibilitychange',wake);
+  wake();
+  return ()=>{
+    notifyLists=undefined;updateLibrary=undefined;
+    stop.abort();
+    clearTimeout(timer);
+    window.removeEventListener('online',wake);
+    document.removeEventListener('visibilitychange',wake);
+  };
+}

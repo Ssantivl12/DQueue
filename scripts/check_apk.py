@@ -1,0 +1,794 @@
+"""Smoke test the signed APK's Expo assets with the real API and simulated Spotify."""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import tempfile
+import wave
+import zipfile
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect, sync_playwright
+
+APK = Path("client/apk/out/DQueue.apk")
+HOME = "http://127.0.0.1:8000/"
+TYPES = {
+    "html": "text/html",
+    "js": "text/javascript",
+    "webp": "image/webp",
+    "png": "image/png",
+    "ttf": "font/ttf",
+    "bin": "application/octet-stream",
+}
+TRACK = "spotify:track:" + "A" * 22
+
+
+def check(browser, api, apk):
+    page = browser.new_page(
+        viewport={"width": 360, "height": 740}, user_agent="DQueueAndroid/1", has_touch=True
+    )
+    page.set_default_timeout(15000)
+    errors, calls, playback = [], [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    auth = {}
+    retries = []
+    gaps_sent = []
+    streams = []
+    totals = []
+    sources_read = []
+    library_reads = []
+    ratings = []
+    playlist_reads = []
+    version = "C-v1"
+    scanning = ""
+    available = 12
+    cors = {"Access-Control-Allow-Origin": "*"}
+
+    def route_request(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if request.url.startswith(HOME):
+            assert not url.path.startswith("/api/"), "The APK contacted the PC"
+            file = url.path[1:] or "index.html"
+            if "assets/" + file not in apk.namelist():
+                return route.fulfill(status=404)
+            return route.fulfill(
+                body=apk.read("assets/" + file),
+                content_type=TYPES[file.split(".")[-1]],
+                headers={
+                    "Content-Security-Policy": "default-src 'none'; script-src 'self'; "
+                    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                    "font-src 'self' data:; media-src blob:; connect-src 'self' https: blob:"
+                },
+            )
+        if url.hostname == "dqueue.salguerosantiago.dev":
+            if url.path == "/version.json":
+                assert request.method == "GET" and "authorization" not in request.headers
+                return route.fulfill(
+                    json={"code": available, "version": "0.10.0" if available == 12 else "0.11.0"},
+                    headers=cors,
+                )
+            assert url.path in {
+                "/api/mobile/" + p
+                for p in (
+                    "config",
+                    "session",
+                    "events",
+                    "logout",
+                    "research",
+                    "feelings",
+                    "changes",
+                )
+            }
+            headers = {"origin": HOME.rstrip("/")}
+            if request.method == "OPTIONS":
+                headers["access-control-request-method"] = request.headers.get(
+                    "access-control-request-method", "POST"
+                )
+                headers["access-control-request-headers"] = "authorization,content-type"
+            else:
+                for h in ("authorization", "content-type"):
+                    if h in request.headers:
+                        headers[h] = request.headers[h]
+                if url.path.endswith("/events"):
+                    calls.append(request.post_data_json["events"])
+                    assert not any(
+                        x in request.post_data
+                        for x in ("spotify", "Inicio", "Local", "blob:", "Segunda", "alice", "bob")
+                    )
+                    assert not headers["authorization"].startswith("Bearer test-")
+            if request.method == "GET" and url.path.endswith("/changes"):
+                assert headers["authorization"].startswith("Bearer ") and not url.query
+                streams.append(route)
+                return
+            response = api.request(
+                request.method, url.path, headers=headers, content=request.post_data
+            )
+            if request.method == "POST" and url.path.endswith("/feelings"):
+                assert response.status_code == 200
+                observations = request.post_data_json["observations"]
+                if "coverage" in request.post_data_json:
+                    summary = request.post_data_json["coverage"]
+                    assert all(type(v) in (int, bool) for v in summary.values())
+                    totals.append(summary)
+                if observations:
+                    assert not any(
+                        k in request.post_data
+                        for k in ("spotify", "ZZZZZ9999999", "alice", "Viaje")
+                    )
+                    ratings.append(observations)
+                    if len(ratings) == 1:
+                        return route.abort()
+            if request.method == "POST" and url.path.endswith("/research"):
+                assert response.status_code == 200
+                batch = request.post_data_json
+                assert (
+                    set(batch) == {"gaps", "after", "pool", "emotion"}
+                    and batch["emotion"] is True
+                    and batch["pool"] == "recordings-v1"
+                )
+                assert all(set(g) == {"key", "coded", "missing"} for g in batch["gaps"])
+                assert not any(
+                    t in request.post_data
+                    for t in ("spotify", "Inicio", "Viaje", "AAA201704195", "ZZZZZ9999999")
+                )
+                if batch["gaps"]:
+                    gaps_sent.append(batch["gaps"])
+                    if len(gaps_sent) == 1:
+                        return route.abort()
+            if request.method == "POST" and url.path.endswith("/events") and len(calls) == 1:
+                assert response.status_code == 200
+                return route.abort()
+            return route.fulfill(
+                status=response.status_code, headers=dict(response.headers), body=response.content
+            )
+        if url.hostname == "accounts.spotify.com" and url.path == "/authorize":
+            auth.update(parse_qs(url.query))
+            assert auth["client_id"] == ["d" * 32] and auth["show_dialog"] == ["true"]
+            assert auth["redirect_uri"] == ["dev.dqueue.app.spotify://callback"]
+            assert auth["code_challenge_method"] == ["S256"]
+            return route.fulfill(status=204)
+        if request.method == "OPTIONS":
+            return route.fulfill(
+                status=204,
+                headers={
+                    **cors,
+                    "Access-Control-Allow-Methods": "PUT,POST,GET",
+                    "Access-Control-Allow-Headers": "authorization,content-type",
+                },
+            )
+        assert url.hostname == "api.spotify.com"
+        assert request.headers["authorization"] in {
+            "Bearer test-access-alice",
+            "Bearer test-access-bob",
+        }
+        if url.path == "/v1/me/playlists":
+            library_reads.append(url.query)
+        if url.path == "/v1/me/player/pause":
+            assert request.method == "PUT"
+            return route.fulfill(status=204, headers=cors)
+        if url.path == "/v1/me/player/play":
+            playback.append(request.post_data_json["uris"])
+            return route.fulfill(status=204, headers=cors)
+        if url.path.endswith("/items") or url.path == "/v1/me/tracks":
+            sources_read.append(url.path)
+        if url.path.endswith("C" * 22 + "/items"):
+            items = []
+        elif url.path == "/v1/me/playlists":
+            items = [{"id": "B" * 22, "name": "Viaje"}]
+        else:
+            assert url.path in ("/v1/me/tracks", f"/v1/playlists/{'B' * 22}/items")
+            items = [
+                {
+                    key: {
+                        "name": name,
+                        "artists": [{"name": "Artista"}],
+                        "type": "track",
+                        "uri": uri,
+                        "external_ids": {"isrc": isrc},
+                    }
+                }
+                for key, name, uri, isrc in [
+                    ("track", "Inicio", TRACK, "AAA201704195"),
+                    ("item", "Fiesta", TRACK[:-1] + "Z", " ad-a01-08-18304 "),
+                    ("item", "Pausa", TRACK[:-1] + "Q", "AAA201704192"),
+                ]
+            ]
+            if url.path == "/v1/me/tracks":
+                for suffix, title, code in [
+                    ("S", "Sin código", None),
+                    ("X", "Sin datos", "ZZZZZ9999999"),
+                ]:
+                    items.append(
+                        {
+                            "track": {
+                                "name": title,
+                                "type": "track",
+                                "uri": TRACK[:-1] + suffix,
+                                "external_ids": {"isrc": code},
+                            }
+                        }
+                    )
+        if scanning:
+            offset = int(parse_qs(url.query)["offset"][0])
+            if url.path == "/v1/me/playlists":
+                items[0]["snapshot_id"] = "B-v1"
+                items.append({"id": "C" * 22, "name": "Otra lista", "snapshot_id": version})
+            if "/playlists/" in url.path:
+                playlist_reads.append(url.path)
+            if url.path == "/v1/me/tracks":
+                if scanning == "large":
+                    limit = int(parse_qs(url.query)["limit"][0])
+                    assert limit == 50
+                    n = 10001
+                    stop = min(n, offset + limit)
+                    rows = [
+                        {"track": {"type": "track", "id": f"{i:022d}", "name": f"Pista {i}"}}
+                        for i in range(offset, stop)
+                    ]
+                    return route.fulfill(
+                        json={
+                            "items": rows,
+                            "total": n,
+                            "offset": offset,
+                            "next": request.url.split("?")[0] + f"?offset={stop}"
+                            if stop < n
+                            else None,
+                        },
+                        headers=cors,
+                    )
+                if scanning != "incremental":
+                    items[0]["track"].pop("external_ids")
+            elif url.path.endswith("C" * 22 + "/items"):
+                if scanning == "all" and offset == 2 and not retries:
+                    retries.append(offset)
+                    return route.fulfill(
+                        status=429,
+                        headers={
+                            **cors,
+                            "Retry-After": "1",
+                            "Access-Control-Expose-Headers": "Retry-After",
+                        },
+                    )
+                if scanning == "denied":
+                    return route.fulfill(status=403, headers=cors)
+                if scanning == "limited":
+                    return route.fulfill(status=429, headers=cors)
+                items = [
+                    {
+                        "item": {
+                            "type": "track",
+                            "uri": TRACK[:-1] + "F",
+                            "external_ids": {"isrc": "ADA010818304"},
+                        }
+                    },
+                    {"item": {"type": "track", "uri": TRACK[:-1] + "S"}},
+                    {"item": {"type": "episode"}},
+                    None,
+                    {"item": {"type": "track", "is_local": True}},
+                ]
+            size = 1 if url.path == "/v1/me/playlists" else 2
+            next_url = (
+                request.url.split("?")[0] + f"?offset={offset + size}"
+                if offset + size < len(items)
+                else None
+            )
+            return route.fulfill(
+                json={
+                    "items": items[offset : offset + size],
+                    "next": next_url,
+                    "offset": offset,
+                    "total": len(items),
+                },
+                headers=cors,
+            )
+        route.fulfill(json={"items": items, "next": None}, headers=cors)
+
+    page.route("**/*", route_request)
+
+    def button(label):
+        return page.get_by_role("button", name=label, exact=True)
+
+    page.add_init_script("""window.DQueueVault = {
+        takeLogin: () => {const data=sessionStorage.getItem("pendingGrant"); sessionStorage.removeItem("pendingGrant"); return data||"";},
+        read: () => sessionStorage.getItem('fakeKeystore') || '',
+        save: value => { sessionStorage.setItem('fakeKeystore',value); return true; }
+    };""")
+    import httpx
+
+    from dqueue import mobile_auth
+
+    def grant(data):
+        assert data["client_id"] == "d" * 32 and "client_secret" not in data
+        if data["grant_type"] == "authorization_code":
+            digest = hashlib.sha256(data["code_verifier"].encode()).digest()
+            assert auth["code_challenge"] == [base64.urlsafe_b64encode(digest).decode().rstrip("=")]
+            account = data["code"]
+        else:
+            account = data["refresh_token"].removeprefix("test-refresh-")
+        assert account in ("alice", "bob")
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "test-access-" + account,
+                "refresh_token": "test-refresh-" + account,
+                "expires_in": 3600,
+            },
+        )
+
+    mobile_auth._post = grant
+    mobile_auth._profile = lambda token: httpx.Response(
+        200,
+        json={
+            "account_id": token.removeprefix("test-access-"),
+            "id": "same",
+            "display_name": "Mismo nombre",
+        },
+    )
+
+    def navigate(label):
+        button("Abrir menú").click()
+        page.locator("#phone-menu").get_by_role("button", name=label, exact=True).click()
+        expect(page.locator("#phone-menu")).to_have_count(0)
+
+    page.goto(HOME)
+    expect(button("Archivos locales")).to_be_visible()
+    expect(page.get_by_label("Client ID", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Clave de sincronización")).to_have_count(0)
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "phone.png")
+
+    expect(page.get_by_text("Spotify sin conectar", exact=True)).to_be_visible()
+    navigate("Actualizaciones")
+    button("Buscar actualización").click()
+    expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
+    available = 13
+    button("Buscar actualización").click()
+    expect(button("Descargar actualización")).to_be_visible()
+    button("DQueue, inicio").click()
+    expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
+    available = 12
+
+    def deliver(query, cold=False):
+        page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
+        if cold:
+            page.reload()
+        else:
+            page.evaluate("window.dispatchEvent(new Event('dqueue-login'))")
+
+    def login(account, invalid=False):
+        with page.expect_response("https://accounts.spotify.com/authorize?*") as navigation:
+            button("Conectar Spotify").click()
+        assert parse_qs(urlsplit(navigation.value.url).query)["state"] == auth["state"]
+        expect(page.get_by_text("Esperando a Spotify", exact=True)).to_be_visible()
+        if invalid:
+            deliver("state=invalid&code=bad")
+            expect(page.get_by_text("El inicio de sesión caducó", exact=False)).to_be_visible()
+        deliver("state=" + auth["state"][0] + "&code=" + account, account == "bob")
+        expect(button("Viaje")).to_be_enabled(timeout=30000)
+        expect(page.get_by_text("Spotify conectado", exact=True)).to_have_count(0)
+        expect(page.get_by_text("Mismo nombre", exact=False)).to_have_count(0)
+        expect(button("Actualizar")).to_have_count(0)
+        navigate("Perfil")
+        expect(page.get_by_text("Spotify conectado", exact=True)).to_be_visible()
+        expect(page.get_by_text("Mismo nombre", exact=False)).to_be_visible()
+        button("Volver").click()
+        assert not page.evaluate("window.DQueueVault.takeLogin()")
+        assert page.url == HOME
+
+    with page.expect_response(
+        lambda r: (
+            r.url.endswith("/research") and r.request.method == "POST" and len(gaps_sent) >= 2
+        ),
+        timeout=80000,
+    ):
+        scanning = "all"
+        login("alice", True)
+    assert gaps_sent[0] == gaps_sent[1] and len(gaps_sent[0]) == 3
+    assert len({g["key"] for g in gaps_sent[0]}) == 3
+    playlist_reads.clear()
+    version = "C-v2"
+    scanning = "incremental"
+    with page.expect_response(
+        lambda r: r.request.method == "GET" and "C" * 22 + "/items" in r.url and "offset=4" in r.url
+    ):
+        page.evaluate(
+            "() => { const t=Date.now(); Date.now=()=>t+360000; window.dispatchEvent(new Event('online')); }"
+        )
+    assert playlist_reads and all("C" * 22 in p for p in playlist_reads)
+    scanning = "all"
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "connected.png")
+    button("Abrir menú").click()
+    expect(page.locator("#phone-menu")).to_be_visible()
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "drawer.png", animations="disabled")
+    assert page.evaluate("window.dqueueBack()")
+    expect(page.locator("#phone-menu")).to_have_count(0)
+    button("Abrir menú").click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#phone-menu")).to_have_count(0)
+    cdp = page.context.new_cdp_session(page)
+
+    def touch(kind, y):
+        cdp.send(
+            "Input.dispatchTouchEvent",
+            {"type": kind, "touchPoints": [{"x": 146, "y": y}] if y else []},
+        )
+
+    ready = page.get_by_role("progressbar", name="Soltar para actualizar")
+    baseline_reads = len(library_reads)
+    for steps in ((180, 205, 255, 280), (180, 225, 300, 340, 240)):
+        touch("touchStart", 160)
+        for y in steps:
+            touch("touchMove", y)
+        expect(ready).to_have_count(0)
+        touch("touchEnd", 0)
+        expect(page.get_by_role("progressbar", name="Progreso de actualización")).to_have_count(0)
+    touch("touchStart", 160)
+    for y in (180, 215, 260, 310, 345):
+        touch("touchMove", y)
+    expect(ready).to_be_visible(timeout=3000)
+    assert len(library_reads) == baseline_reads
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "pull.png")
+    with page.expect_response(lambda r: "/v1/me/playlists?" in r.url and r.request.method == "GET"):
+        touch("touchEnd", 0)
+    cdp.detach()
+    expect(page.get_by_label("Actualizando biblioteca")).to_have_count(0)
+    expect(page.get_by_text("Playlists actualizadas.", exact=False)).to_have_count(0)
+    button("DQueue, inicio").click()
+    expect(button("Ver Spotify")).to_be_visible()
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "shelf.png")
+    navigate("Sincronización")
+    expect(page.get_by_text("Biblioteca revisada · 5 únicas", exact=False)).to_be_visible(
+        timeout=30000
+    )
+    button("Volver").click()
+    before = list(sources_read)
+    button("Escuchar Viaje").click()
+    expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
+    assert len(playback) == 1 and playback[0][0] == TRACK and len(playback[0]) == 3
+    button("Biblioteca").click()
+    button("Reproducir favoritas").click()
+    expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
+    assert len(playback) == 2 and len(playback[1]) == 5
+    assert sources_read == before, "Quick play redownloaded a prefetched list"
+    print("Two quick plays, no new track pages", flush=True)
+    playback.clear()
+    button("Biblioteca").click()
+    navigate("Sincronización")
+    assert page.evaluate("window.dqueueBack()")
+    expect(button("Ver Spotify")).to_be_visible()
+    with page.expect_response(lambda r: "/v1/me/playlists?" in r.url and r.request.method == "GET"):
+        navigate("Actualizar biblioteca")
+    expect(button("Abrir menú")).to_be_enabled()
+    navigate("Medir cobertura")
+    button("Iniciar medición").click()
+    expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
+    expect(page.get_by_text("5 canciones únicas")).to_be_visible()
+    expect(page.get_by_text("5 repeticiones · 1 sin ISRC válido")).to_be_visible()
+    expect(page.get_by_text("Con ánimo · 2 de 5 · 40 %")).to_be_visible()
+    expect(page.get_by_text("Con datos acústicos · 3 de 5 · 60 %")).to_be_visible()
+    expect(page.get_by_text("3 entradas excluidas", exact=False)).to_be_visible()
+    expect(page.get_by_text("2 únicas · 1 con acústica · 1 con ánimo")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "coverage.png")
+    button("Sin acústica · 2").click()
+    expect(page.get_by_text("0 para revisar")).to_be_visible()
+    button("Todas").click()
+    expect(page.get_by_text("2 para revisar")).to_be_visible()
+    expect(page.get_by_text("ZZZZZ9999999 · Hoy")).to_be_visible()
+    button("Sin ánimo · 3").click()
+    expect(page.get_by_text("AAA201704195 · 3 de 3 medidas")).to_be_visible()
+    page.evaluate("() => { const now = Date.now(); Date.now = () => now + 8*86400000; }")
+    scanning = "denied"
+    button("Volver a medir").click()
+    expect(page.get_by_text("Lectura parcial")).to_be_visible()
+    expect(page.get_by_text("Sin permiso", exact=True)).to_be_visible()
+    button("Sin acústica · 2").click()
+    button("7 días").click()
+    expect(page.get_by_text("2 para revisar")).to_be_visible()
+    button("30 días").click()
+    expect(page.get_by_text("0 para revisar")).to_be_visible()
+    scanning = "limited"
+    button("Volver a medir").click()
+    expect(page.get_by_text("Spotify limitó", exact=False)).to_be_visible()
+    assert retries == [2]
+    assert len(gaps_sent) == 2, ("Repeated scans resubmitted confirmed recordings", gaps_sent[2:4])
+    scanning = "large"
+    button("Volver a medir").click()
+    expect(page.get_by_text("10005 canciones únicas")).to_be_visible(timeout=40000)
+    expect(page.get_by_text("Lectura completa")).to_be_visible()
+    expect(page.get_by_text("10001 únicas · 0 con acústica · 0 con ánimo")).to_be_visible()
+    button("Sin acústica · 10002").click()
+    button("Todas").click()
+    button("Siguiente").click()
+    expect(page.get_by_text("11–20 de 10002")).to_be_visible()
+    button("Volver a medir").click()
+    button("Cancelar lectura").click()
+    expect(page.get_by_text("Lectura cancelada.")).to_be_visible()
+    assert not calls and not playback
+    scanning = ""
+    button("Iniciar medición").click()
+    expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
+    button("Volver").click()
+    button("Ver Spotify").click()
+    button("Viaje").click()
+    expect(page.get_by_text("2 con etiquetas · 1 por clasificar")).to_be_visible(timeout=20000)
+    expect(button("Reproducir Fiesta")).to_contain_text("Fiesta")
+    expect(button("Reproducir Pausa")).to_contain_text("Relajada")
+    expect(button("Reproducir Inicio")).to_contain_text("Datos acústicos")
+    button("Ver pendientes de clasificación").click()
+    expect(button("Reproducir Fiesta")).to_have_count(0)
+    expect(button("Reproducir Inicio")).to_be_visible()
+    button("Ver todas las pistas").click()
+    button("Reproducir Inicio").click()
+    expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
+    assert sorted(playback[0]) == sorted([TRACK, TRACK[:-1] + "Z", TRACK[:-1] + "Q"]) and not calls
+    button("Más calma").click()
+    button("Reproducir en Spotify").click()
+    expect(button("Más energía")).to_be_enabled()
+    assert playback[-1][1] == TRACK[:-1] + "Q"
+    button("Más energía").click()
+    button("Reproducir en Spotify").click()
+    expect(button("Más calma")).to_be_enabled()
+    assert playback[-1][1] == TRACK[:-1] + "Z"
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "playlist.png")
+    button("Pausar Spotify").click()
+    expect(page.get_by_text("Orden enviada a Spotify", exact=False)).to_be_visible()
+    button("Biblioteca").click()
+    button("Canciones que te gustan").click()
+    expect(page.get_by_text("2 con etiquetas · 3 por clasificar")).to_be_visible()
+    expect(button("Reproducir Sin código")).to_contain_text("Sin ISRC")
+    expect(button("Reproducir Sin datos")).to_contain_text("Sin coincidencia")
+    button("Reproducir Sin datos").click()
+    expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
+    assert playback[-1][0] == TRACK[:-1] + "X" and len(playback[-1]) == 5
+    button("Más calma").click()
+    button("Biblioteca").click()
+    button("Ver Spotify").click()
+    button("Volver").click()
+    assert not calls and len(playback) == 4
+    from dqueue.mobile_research import operate
+
+    navigate("Sincronización")
+    expect(page.get_by_text("Catálogo al día · revisión 0")).to_be_visible(timeout=60000)
+    folder = Path(os.environ["DQUEUE_DB"]).parent
+    profile = "shared"
+    expect(page.get_by_text("Catálogo común", exact=True)).to_be_visible()
+    assert len(list(folder.glob("spotify-*.sqlite3"))) == 1
+    assert any(
+        t["complete"]
+        and t["total"] == 5
+        and t["labels"] == 2
+        and t["acoustic"] == 3
+        and t["duplicates"] == 5
+        for t in totals
+    )
+    case = operate(folder, profile, "pending", {})
+    key = hashlib.sha256((case["namespace"] + "|ZZZZZ9999999").encode()).hexdigest()
+    assert sum(item["key"] == key for item in case["items"]) == 1 and len(case["items"]) >= 10004
+    assert gaps_sent[0] == gaps_sent[1]
+    operate(
+        folder,
+        profile,
+        "save",
+        {
+            "ref": key[:12],
+            "previous": 0,
+            "method": "documented",
+            "source": "Independent fixture",
+            "values": {
+                "tags": ["happy", "nostalgia"],
+                "valence": 0.8,
+                "arousal": 0.6,
+                "scores": {"happy": 0.85, "nostalgia": 0.7},
+                "tempo": 137,
+                "ab_loudness": 0,
+                "onset_rate": 2,
+            },
+        },
+    )
+    assert streams
+    streams[-1].fulfill(
+        status=200,
+        content_type="text/event-stream",
+        body="data: refresh\n\n",
+        headers=cors,
+    )
+    expect(page.get_by_text("Catálogo al día · revisión 1")).to_be_visible()
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "research.png")
+    button("Volver").click()
+    button("Volver").click()
+    expect(button("Reproducir Sin datos")).to_contain_text("Alegre · nostalgia")
+    assert len(playback) == 4
+    button("Similares").click()
+    expect(page.get_by_text("Valencia 80 · Activación 60")).to_be_visible()
+    page.context.set_offline(True)
+    button("Cómo me hace sentir").click()
+    button("Valencia 1").click()
+    button("Activación 5").click()
+    button("Tristeza").click()
+    button("Guardar sensación").click()
+    expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "feeling.png")
+    assert not ratings
+    with page.expect_response(
+        lambda r: r.url.endswith("/feelings") and len(ratings) >= 2, timeout=25000
+    ):
+        page.context.set_offline(False)
+    assert ratings[0] == ratings[1] and ratings[0][0]["key"] != key
+    expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
+    assert len(playback) == 4
+    button("Cerrar").click()
+    page.reload()
+    button("Canciones que te gustan").click()
+    expect(button("Reproducir Sin datos")).to_contain_text("Alegre · nostalgia", timeout=60000)
+    button("Reproducir Sin datos").click()
+    button("Similares").click()
+    expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
+    button("Cerrar").click()
+    button("Biblioteca").click()
+    navigate("Medir cobertura")
+    button("Iniciar medición").click()
+    expect(page.get_by_text("Con ánimo · 3 de 5 · 60 %")).to_be_visible()
+    expect(page.get_by_text("Con datos acústicos · 4 de 5 · 80 %")).to_be_visible()
+    button("Volver").click()
+    storage = json.dumps(page.evaluate("Object.entries(localStorage)"))
+    assert all(item not in storage for item in ("test-refresh", "test-access", "Viaje", TRACK))
+    page.context.set_offline(True)
+    navigate("Perfil")
+    expect(page.get_by_text("Sin conexión · Cuenta guardada")).to_be_visible()
+    navigate("Archivos locales")
+    files = []
+    for title, seconds in (("Local", 1), ("Dos", 30), ("Tres", 30)):
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as stream:
+            stream.setparams((1, 2, 8000, 0, "NONE", ""))
+            stream.writeframes(bytes(16000 * seconds))
+        files.append({"name": title + ".wav", "mimeType": "audio/wav", "buffer": buffer.getvalue()})
+    with page.expect_file_chooser() as picker:
+        button("Elegir archivos").click()
+    picker.value.set_files(files)
+    button("Añadir Tres a la cola").click()
+    button("Reproducir Local").click()
+    expect(button("Reproducir Local")).to_contain_text("Ya pasó")
+    expect(button("Añadir Tres a la cola")).to_be_disabled()
+    button("Similares").click()
+    button("Intensa").click()
+    expect(page.get_by_text("Etiqueta personal guardada", exact=False)).to_be_visible()
+    button("Cerrar").click()
+    button("Mi sesión").click()
+    button("Satisfacción 5").click()
+    button("Esfuerzo 1").click()
+    button("Guardar valoración").click()
+    expect(page.get_by_text("Valoración de la pasada guardada.", exact=True)).to_be_visible()
+    page.reload()
+    navigate("Perfil")
+    expect(page.get_by_text("Sin conexión · Cuenta guardada")).to_be_visible()
+    navigate("Archivos locales")
+    button("Continuar").click()
+    expect(button("Reproducir Local")).to_contain_text("Ya pasó")
+    button("Reproducir").first.click()
+    expect(button("Pausar").first).to_be_visible()
+    button("Pausar").first.click()
+    button("Biblioteca").click()
+    navigate("Sincronización")
+    expect(page.get_by_text("5 eventos pendientes")).to_be_visible()
+    assert not calls
+
+    page.add_init_script("const nowDQ = Date.now; Date.now = () => nowDQ()+10*86400000;")
+    button("Volver").click()
+    navigate("Perfil")
+    button("Cerrar sesión").click()
+    expect(button("Conectar Spotify")).to_be_visible()
+    page.context.set_offline(False)
+    before_bob = len(gaps_sent)
+    scanning = "all"
+    login("bob")
+    navigate("Sincronización")
+    expect(page.get_by_text("Catálogo al día · revisión 1")).to_be_visible(timeout=60000)
+    button("Volver").click()
+    navigate("Medir cobertura")
+    button("Iniciar medición").click()
+    expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
+    button("Sin acústica · 1").click()
+    expect(page.get_by_text("0 para revisar")).to_be_visible()
+    scanning = ""
+    button("Volver").click()
+    navigate("Archivos locales")
+    expect(button("Elegir archivos")).to_be_visible()
+    expect(button("Continuar")).to_have_count(0)
+    button("Volver").click()
+    button("Canciones que te gustan").click()
+    expect(button("Reproducir Sin datos")).to_contain_text("Alegre · nostalgia")
+    button("Reproducir Sin datos").click()
+    button("Similares").click()
+    expect(page.get_by_text("Valencia 80 · Activación 60")).to_be_visible()
+    expect(page.get_by_text("Mi interpretación", exact=False)).to_have_count(0)
+    button("Cerrar").click()
+    assert len(gaps_sent) > before_bob
+    assert len(operate(folder, "shared", "pending", {})["items"]) == len(case["items"]) - 1
+    button("Biblioteca").click()
+    navigate("Sincronización")
+    expect(page.get_by_text("0 eventos pendientes")).to_be_visible()
+    navigate("Archivos locales")
+    with page.expect_file_chooser() as picker:
+        button("Elegir archivos").click()
+    picker.value.set_files([{**files[1], "name": "Segunda.wav"}])
+    expect(button("Reproducir Segunda")).to_be_visible()
+    expect(button("Reproducir Local")).to_have_count(0)
+    assert not calls
+    button("Biblioteca").click()
+    navigate("Perfil")
+    button("Cerrar sesión").click()
+    expect(button("Conectar Spotify")).to_be_visible()
+    login("alice")
+    button("Canciones que te gustan").click()
+    expect(button("Reproducir Sin datos")).to_be_visible(timeout=60000)
+    button("Reproducir Sin datos").click()
+    button("Similares").click()
+    expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
+    button("Restablecer esta canción").click()
+    button("Borrar mis respuestas").click()
+    expect(page.get_by_text("Mi interpretación", exact=False)).to_have_count(0)
+    button("Cerrar").click()
+    navigate("Archivos locales")
+    button("Continuar").click()
+    expect(button("Reproducir Local")).to_be_visible()
+    expect(button("Reproducir Segunda")).to_have_count(0)
+    button("Biblioteca").click()
+    navigate("Sincronización")
+    expect(page.get_by_text("0 eventos pendientes")).to_be_visible(timeout=13000)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert {e["kind"] for e in calls[0]} == {"play", "queue", "finish", "label", "review"}
+    page.context.set_offline(True)
+    navigate("Archivos locales")
+    button("Continuar").click()
+    button("Más calma").click()
+    button("Biblioteca").click()
+    navigate("Sincronización")
+    expect(page.get_by_text("1 eventos pendientes")).to_be_visible()
+    page.context.set_offline(False)
+    expect(page.get_by_text("0 eventos pendientes")).to_be_visible()
+    assert len(calls) == 3 and calls[-1][0]["kind"] == "direction"
+    assert not errors, errors
+    page.close()
+    print(
+        "APK: cold/warm OAuth return, version, drawer, profile, pull threshold and cancellation, home/back, mood baseline, private posterior, SSE, automatic shared research, private sessions, revision after reload, coverage (10k+, retries, partial, cancel), PKCE, same-device A/B/A, offline library, automatic sync, lost ACK and reconnect OK"
+    )
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(APK) as apk, sync_playwright() as pw:
+        os.environ["DQUEUE_DB"] = str(Path(tmp) / "test.sqlite3")
+        pepper = Path(tmp) / "pepper"
+        pepper.write_bytes(os.urandom(32))
+        os.environ["DQUEUE_MOBILE_PEPPER_FILE"] = str(pepper)
+        os.environ["DQUEUE_MOBILE_CLIENT_ID"] = "d" * 32
+        from dqueue.mobile import create_app
+
+        chromium = pw.chromium.launch(channel=os.getenv("DQUEUE_BROWSER", "chrome"))
+        check(chromium, TestClient(create_app()), apk)
+        chromium.close()
+        databases = list(Path(tmp).glob("spotify-*.sqlite3"))
+        assert len(databases) == 2
+        import sqlite3
+        from contextlib import closing
+
+        counts = []
+        for database in databases:
+            with closing(sqlite3.connect(database)) as db:
+                if db.execute("select 1 from sqlite_master where name='mobile_events'").fetchone():
+                    counts.append(db.execute("select count(*) from mobile_events").fetchone()[0])
+        assert counts == [6]

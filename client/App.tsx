@@ -1,34 +1,64 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Image, Linking, Platform, Pressable, SafeAreaView, StyleSheet, Text,
+  ActivityIndicator, FlatList, Image, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text,
   TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { StatusBar } from 'expo-status-bar';
 import Feather from '@expo/vector-icons/Feather';
+import * as mobile from './androidSpotify';
+import { inApk } from './androidSpotify';
+import {usePhoneNavigation} from './phoneNavigation';
+import * as phone from './phoneStore';
+import {measureLibrary, watchLibrary, updateLibrary, openMusic, type Report} from './libraryCoverage';
+import {feelings,type Choice as FeelingChoice,type Dimensions,type Profile} from './emotion';
+import * as engine from './phoneQueue';
 
-type Track = {
+export type Track = {
+  link?:'missing'|'unavailable'|'unknown'|'labeled'|'features';
+  emotion?:Profile;privateKey?:string;recordingKey?:string; recording_id?:string|null; label?:string; ambiences?:string[]; localEnergy?:number;
   id: number; title: string; artist: string; tags: string[]; tempo: number | null;
   loudness: number | null; audio_url: string | null; spotify_uri: string | null;
   source_url: string | null; license: string | null; seconds: number | null;
-  ab_loudness?: number | null; onset_rate?: number | null;
+  ab_loudness?: number | null; onset_rate?: number | null; styles?: string[];
 };
-type Playlist = { title: string; tracks: Omit<Track, 'id'>[]; unavailable?: number };
-type Session = {
-  id: string; title: string; revision: number; current_id: number | null; tracks: Track[];
-  manual_queue: number[]; upcoming: number[]; direction: string;
+export type Playlist = { title: string; tracks: Omit<Track, 'id'>[]; unavailable?: number };
+export type Session = {
+  anchor?:number; rejected?:number; skips?:number; automatic?:number; reviews?:PassReview[];
+  votes?: Record<string,{sum:number;count:number}>;
+  id: string; title: string; revision: number; pass_number: number; current_id: number | null; tracks: Track[];
+  manual_queue: number[]; upcoming: number[]; direction: string; direction_supported?: boolean | null;
   history: { id: number; action: string }[];
 };
+type Neighbors = {
+  ambiences: string[];
+  occurrence_id: number; energy_label: string | null; energy_estimate: number | null;
+  neighbors: {id: number; distance: number}[];
+};
 type Connection = {enabled: boolean; connected: boolean};
-type Choice = {id: string; name: string};
+type Choice = {id: string; name: string;snapshot?:string};
+type CatalogStatus = {
+  pipeline?: {stage:string; status:string; scope:string};
+  downloads?: {bytes:number; total:number; complete:number; files:number};
+  archive_bytes?: Record<string,number>;
+  processed_mood_shards?: number;
+  recordings_with_features?: number;
+  genre_research?: {recordings_matched_to_acousticbrainz:number};
+  unambiguous_isrc_codes?: number;
+};
 
-const API = process.env.EXPO_PUBLIC_API_URL ?? (Platform.OS === 'web'
+const API = inApk ? '' : process.env.EXPO_PUBLIC_API_URL ?? (Platform.OS === 'web'
   ? (globalThis.location?.port === '8081' ? 'http://127.0.0.1:8000' : '')
   : 'http://10.0.2.2:8000');
 const STORAGE_KEY = 'dqueue-session';
 const POSITION_KEY = 'dqueue-position';
-const ink = '#f7f5ff', muted = '#b3b1c0', quiet = '#aaa7bc', line = '#343342';
-const accent = '#deef75', surface = '#12121b', raised = '#1c1c29';
+const PERIOD_KEY = 'dqueue-use-period';
+
+function period() {
+  return ['madrugada', 'mañana', 'tarde', 'noche'][Math.floor(new Date().getHours()/6)];
+}
+const ink = '#f8f8ff', muted = '#b4bfd7', quiet = '#95abca', line = '#233050';
+const accent = '#ff8149', aqua='#5ae4fa', surface = '#090918', raised = '#131c36';
 const cover = require('./assets/contours.webp');
 type Icon = React.ComponentProps<typeof Feather>['name'];
 
@@ -46,6 +76,62 @@ async function request<T>(path: string, body?: unknown, method?: string): Promis
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
+function CatalogPanel() {
+  const [state,setState] = useState<CatalogStatus>();
+  const [failed,setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const data = await request<CatalogStatus>('/api/catalog/stats');
+        if (active) {setState(data);setFailed(false);}
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        if (active) timer = setTimeout(update,15000);
+      }
+    }
+    void update();
+    return () => {active = false; clearTimeout(timer);};
+  },[]);
+  const pipeline = state?.pipeline;
+  const download = state?.downloads;
+  const bytes = download?.bytes ?? Object.values(state?.archive_bytes ?? {}).reduce((a,b)=>a+b,0);
+  const percent = download?.total ? Math.min(100, 100*bytes/download.total) : null;
+  const gb = (n:number) => (n/1e9).toLocaleString('es-ES',{minimumFractionDigits:2, maximumFractionDigits:2});
+  const stages:Record<string,string> = {
+    references:'Preparando Jamendo y DEAM',verify_sample:'Verificando la muestra',
+    mood_sample:'Procesando la muestra',verify_genre:'Verificando estilos', genres:'Cruzando estilos',
+    verify_acoustic:'Descargando y verificando rasgos acústicos',acoustic:'Procesando rasgos acústicos',
+    genre_cross:'Cruzando grabaciones y estilos',verify_identity:'Descargando y verificando MusicBrainz',
+    identity:'Construyendo el índice de grabaciones',verify_high:'Verificando predicciones de ánimo',
+    aggregate_moods:'Agrupando predicciones de ánimo',final_cross:'Cruzando las tablas finales',
+    validate:'Comprobando resultados',published:'Catálogo preparado',
+  };
+  return <View style={s.box}>
+    <Text accessibilityRole="header" style={s.h2}>Datos musicales</Text>
+    {failed && <Text style={s.error}>No se pudo actualizar. Reintentando…</Text>}
+    {!state && !failed && <ActivityIndicator color={accent}/>}
+    {state && <>
+      <Text style={s.trackTitle}>{pipeline?.status === 'failed' ? 'Proceso interrumpido' :
+        pipeline ? stages[pipeline.stage] ?? 'Procesando predicciones de ánimo' : 'Catálogo local'}</Text>
+      {bytes > 0 && <Text style={s.secondary}>Descarga · {gb(bytes)}{download ? ' de '+gb(download.total) : ''} GB
+        {percent != null ? ' · '+percent.toFixed(1)+' %' : ''}</Text>}
+      {percent != null && <View style={[s.meter,{flex:0,width:'100%'}]} accessibilityRole="progressbar"
+          accessibilityLabel="Descarga de archivos" accessibilityValue={{min:0,max:100,now:Math.floor(percent)}}>
+        <View style={[s.progress,{width:`${percent}%`}]}/>
+      </View>}
+      {download && <Text style={s.secondary}>{download.complete} de {download.files} archivos grandes recibidos</Text>}
+      <Text style={s.secondary}>{(state.recordings_with_features ?? 0).toLocaleString('es-ES')} grabaciones en el catálogo
+        {' · '}{(state.genre_research?.recordings_matched_to_acousticbrainz ?? 0).toLocaleString('es-ES')} con estilos</Text>
+      {pipeline?.scope === 'full' && <Text style={s.secondary}>{state.processed_mood_shards ?? 0} de 30 lotes de ánimo procesados</Text>}
+      {state.unambiguous_isrc_codes != null && <Text style={s.secondary}>{state.unambiguous_isrc_codes.toLocaleString('es-ES')} códigos ISRC sin ambigüedad</Text>}
+      <Text style={s.hint}>Se actualiza cada 15 segundos. El porcentaje indica la descarga. El cruce y la validación pueden continuar después.</Text>
+    </>}
+  </View>;
+}
+
 function button(label: string, onPress: () => void, opts: {
   primary?: boolean; disabled?: boolean; label?: string; active?: boolean; icon?: Icon; iconOnly?: boolean
 } = {}) {
@@ -55,9 +141,274 @@ function button(label: string, onPress: () => void, opts: {
     style={({pressed}) => [s.button, opts.iconOnly && s.iconButton, opts.primary && s.primary,
       opts.active && s.selected, pressed && s.pressed,
       opts.disabled && s.disabled]}>
-    {opts.icon && <Feather name={opts.icon} size={18} color={opts.primary ? '#1c230b' : ink} />}
+    {opts.icon && <Feather name={opts.icon} size={18} color={opts.primary ? '#170d11' : ink} />}
     {!opts.iconOnly && <Text style={[s.buttonLabel, opts.primary && s.darkText]}>{label}</Text>}
   </Pressable>;
+}
+
+function FeelingEditor({track,save,busy}:{track:Track;save:(choice:FeelingChoice)=>void;busy:boolean}) {
+  const [v,setV]=useState<number>();
+  const [a,setA]=useState<number>();
+  const [tags,setTags]=useState<string[]>([]);
+  const [editing,setEditing]=useState(false);
+  const [reset,setReset]=useState(false);
+  const profile=track.emotion;
+  if (!profile) return null;
+  const score=(n?:number)=>n==null ? '—' : Math.round(n*100);
+  function summary(title:string,values:Dimensions) {
+    const labels=Object.entries(values.scores ?? {}).filter(([,p])=>p>=.5)
+      .sort((x,y)=>y[1]-x[1]).slice(0,4).map(([key,p])=>
+        (feelings.find(([id])=>id===key)?.[1] ?? key.replace(/_/g,' '))+' '+score(p));
+    return <View style={{gap:3}}>
+      <Text style={s.trackTitle}>{title}</Text>
+      <Text style={s.hint}>Valencia {score(values.valence)} · Activación {score(values.arousal)}</Text>
+      {!!labels.length && <Text style={s.secondary}>{labels.join(' · ')}</Text>}
+    </View>;
+  }
+  const axis=(title:string,left:string,right:string,value:number|undefined,set:(n:number)=>void)=>
+    <View style={{gap:5}}>
+      <Text style={s.hint}>{title} · {left} a {right}</Text>
+      <View style={s.actions}>{[0,1,2,3,4].map(n=><View key={n} style={{flex:1}}>
+        {button(String(n+1),()=>set(n),{active:value===n,label:title+' '+(n+1),disabled:busy})}
+      </View>)}</View>
+    </View>;
+  return <View style={{gap:10}}>
+    {summary(track.spotify_uri?'Base común estimada':'Estimación local',profile.base)}
+    {profile.count>0 && summary('Mi interpretación · '+profile.count+(profile.count===1?' respuesta':' respuestas'),profile.mine)}
+    <Text style={s.hint}>Valencia indica agrado y activación indica energía. Escala de 0 a 100. Un guion indica que faltan datos.</Text>
+    {!editing ? button('Cómo me hace sentir',()=>setEditing(true),{icon:'heart',disabled:busy}) : <>
+      {axis('Valencia','desagradable','agradable',v,setV)}
+      {axis('Activación','en calma','con energía',a,setA)}
+      <Text style={s.hint}>Emociones opcionales · Puedes elegir varias</Text>
+      <View style={s.actions}>{feelings.map(([key,name])=><View key={key}>
+        {button(name,()=>setTags(old=>old.includes(key)?old.filter(t=>t!==key):[...old,key]),
+          {active:tags.includes(key),disabled:busy})}
+      </View>)}</View>
+      <Text style={s.hint}>Solo tu cuenta recibe estas respuestas. Se sincronizan con tu espacio privado y ajustan la cola de DQueue.</Text>
+      <View style={s.actions}>
+        {button('Guardar sensación',()=>{if(v!=null && a!=null)save({valence:v,arousal:a,tags});},
+          {primary:true,disabled:busy || v==null || a==null})}
+        {button('Cancelar',()=>setEditing(false),{disabled:busy})}
+      </View>
+    </>}
+    {profile.count>0 && !editing && (reset ? <View style={s.actions}>
+      {button('Borrar mis respuestas',()=>save({reset:true}),{disabled:busy})}
+      {button('Cancelar',()=>setReset(false),{disabled:busy})}
+    </View> : button('Restablecer esta canción',()=>setReset(true),{disabled:busy}))}
+  </View>;
+}
+
+function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(task:()=>Promise<void>)=>Promise<void>}) {
+  const [report,setReport]=useState<Report>();
+  const [status,setStatus]=useState('');
+  const [days,setDays]=useState(7);
+  const [tab,setTab]=useState<'sources'|'gaps'|'labels'|'partial'>('sources');
+  const [page,setPage]=useState(0);
+  const controller=useRef<AbortController|null>(null);
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  function start() {
+    void run(async()=>{
+      const control=new AbortController();
+      controller.current=control;
+      setReport(undefined); setPage(0); setTab('sources');
+      try { setReport(await measureLibrary(control.signal,setStatus)); }
+      finally { controller.current=null; setStatus(''); }
+    });
+  }
+  useEffect(()=>{
+    window.addEventListener('dqueue-coverage',start);
+    return ()=>window.removeEventListener('dqueue-coverage',start);
+  });
+  const due=report?.missing.filter(t=>t.days>=days) ?? [];
+  const review=tab==='gaps' ? due : (tab==='partial' ? report?.partial : report?.unlabeled) ?? [];
+  const count=tab==='sources' ? report?.breakdown.length ?? 0 : review.length;
+  const begin=page*10, end=Math.min(count,begin+10);
+  function ratio(n:number) {
+    const total=report?.total ?? 0;
+    return total ? n+' de '+total+' · '+(Math.floor(1000*n/total)/10).toLocaleString('es')+' %' : 'Sin muestra';
+  }
+  return <>
+    <View style={s.box}>
+      <Text style={s.h2}>Cobertura de tu música</Text>
+      <Text style={s.hint}>Revisa tus canciones guardadas y todas las playlists que Spotify permita leer. Necesitas Internet. Tu cola se mantiene intacta.</Text>
+      <Text style={s.hint}>DQueue busca pendientes automáticamente. Este informe permite revisar el detalle. El catálogo común reúne las huellas de grabación y los campos faltantes sin nombres de usuario ni playlists.</Text>
+      <Text style={s.trackTitle}>{research}</Text>
+      {status ? <>
+        <Text style={s.trackTitle} accessibilityLiveRegion="polite">{status}</Text>
+        {button('Cancelar lectura',()=>controller.current?.abort(),{icon:'x'})}
+      </> : button(report ? 'Volver a medir' : 'Iniciar medición',start,{primary:true,disabled:busy,icon:'bar-chart-2'})}
+    </View>
+    {report && <>
+      <View style={s.box}>
+        <Text style={s.h2}>{report.complete ? 'Lectura completa' : 'Lectura parcial'}</Text>
+        {!report.complete && <Text style={s.hint}>Los porcentajes solo incluyen lo leído. {report.stopped}</Text>}
+        {report.listProblem && <Text style={s.hint}>Índice de playlists · {report.listProblem}</Text>}
+        {report.invalidLists>0 && <Text style={s.hint}>{report.invalidLists} playlists sin identificar o repetidas</Text>}
+        <Text style={s.hint}>{report.breakdown.slice(1).filter(t=>!t.problem).length} de {report.breakdown.length-1} playlists leídas · Guardadas {report.breakdown[0].problem ? 'incompletas' : 'leídas'}</Text>
+        <Text style={s.h2}>{report.total} canciones únicas</Text>
+        <Text style={s.trackTitle}>Con ánimo · {ratio(report.labels)}</Text>
+        <Text style={s.trackTitle}>Con datos acústicos · {ratio(report.acoustic)}</Text>
+        <Text style={s.hint}>Con las tres medidas · {ratio(report.full)}</Text>
+        <Text style={s.hint}>Contamos tempo, sonoridad y frecuencia de ataques. Basta una medida para tener datos acústicos.</Text>
+        <Text style={s.hint}>{report.duplicates} repeticiones · {report.noCode} sin ISRC válido</Text>
+        <Text style={s.hint}>Unimos por ISRC. Si falta, usamos el ID de Spotify. Dos ediciones sin código podrían contar por separado.</Text>
+        <Text style={s.hint}>{report.skipped} entradas excluidas entre archivos locales, episodios y pistas sin identificar.</Text>
+        {!!report.warning && <Text style={s.error}>{report.warning}</Text>}
+      </View>
+      <View style={s.box}>
+        <View style={s.actions}>
+          {button('Por lista',()=>{setTab('sources');setPage(0);},{active:tab==='sources'})}
+          {button('Sin acústica · '+report.missing.length,()=>{setTab('gaps');setPage(0);},{active:tab==='gaps'})}
+          {!!report.partial.length && button('Acústica parcial · '+report.partial.length,()=>{setTab('partial');setPage(0);},{active:tab==='partial'})}
+          {button('Sin ánimo · '+report.unlabeled.length,()=>{setTab('labels');setPage(0);},{active:tab==='labels'})}
+        </View>
+        {tab==='gaps' && <>
+          <Text style={s.hint}>Revisión manual desde la primera detección en este teléfono. La antigüedad se actualiza al medir.</Text>
+          <View style={s.actions}>{[0,7,30].map(n=><View key={n}>{button(n ? n+' días' : 'Todas',
+            ()=>{setDays(n);setPage(0);},{active:days===n})}</View>)}</View>
+          <Text style={s.trackTitle}>{due.length} para revisar</Text>
+        </>}
+        {tab==='sources' ? <>
+          <Text style={s.hint}>Cada lista cuenta sus propias canciones únicas. El total general elimina también las repeticiones entre listas.</Text>
+          {report.breakdown.slice(begin,end).map((row,i)=><View key={i}>
+            <Text style={s.trackTitle}>{row.name}</Text>
+            {!!row.problem && <Text style={s.hint}>{row.problem}</Text>}
+            {(!row.problem || row.total>0) && <Text style={s.secondary}>{row.total} únicas · {row.acoustic} con acústica · {row.labels} con ánimo</Text>}
+          </View>)}
+        </> : review.slice(begin,end).map(t=><View key={t.code ?? t.id}>
+          <Text style={s.trackTitle}>{t.name}</Text>
+          <Text selectable style={s.hint}>Referencia · {t.ref.slice(0,12)}</Text>
+          <Text selectable style={s.secondary}>{t.code ?? 'Sin ISRC válido'} · {tab==='gaps'
+            ? (t.days ? t.days+' días' : 'Hoy') : t.features+' de 3 medidas'}</Text>
+        </View>)}
+        {count>10 && <View style={s.actions}>
+          {button('Anterior',()=>setPage(page-1),{disabled:!page})}
+          {button('Siguiente',()=>setPage(page+1),{disabled:end===count})}
+          <Text style={s.hint}>{begin+1}–{end} de {count}</Text>
+        </View>}
+      </View>
+    </>}
+  </>;
+}
+
+export type PassReview = {
+  pass_number: number; satisfaction: number; effort: number; corrections: number | null;
+  automatic: number; corrections_per_ten: number | null;
+};
+type Summary = {
+  current: {pass_number:number; selections:number; automatic:number; skipped:number; redirected:number};
+  reviews: PassReview[];
+  coverage: {total:number; with_recording_id:number; with_comparable_peer:number; with_styles:number;
+    with_energy_estimate:number; comparable_pairs:number; possible_pairs:number};
+};
+
+function SessionSheet({session, close, saved}: {
+  session: Session; close: () => void; saved: (next?:Session) => void;
+}) {
+  const path = `/api/sessions/${session.id}/review`;
+  const [summary,setSummary] = useState<Summary>();
+  const [satisfaction,setSatisfaction] = useState(0);
+  const [effort,setEffort] = useState(0);
+  const [corrections,setCorrections] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  const initialized = useRef(false);
+  useEffect(() => {
+    let active = true;
+    (inApk ? Promise.resolve(phone.summary(session)) : request<Summary>(path)).then(data => {
+      if (!active) return;
+      if (data.current.pass_number !== session.pass_number) {
+        setError('La pasada cambió. Actualiza la sesión.');
+        return;
+      }
+      setSummary(data);
+      const last = data.reviews.find(r => r.pass_number === session.pass_number);
+      if (!initialized.current && last) {
+        setSatisfaction(last.satisfaction);
+        setEffort(last.effort);
+        setCorrections(last.corrections?.toString() ?? '');
+      }
+      initialized.current = true;
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [path,session.pass_number,session.revision]);
+
+  async function save() {
+    setBusy(true);
+    try {
+      if (inApk) {
+        const automatic = session.automatic ?? 0;
+        const review = {pass_number:session.pass_number,satisfaction,effort,automatic,
+          corrections:corrections === '' ? null : Number(corrections),
+          corrections_per_ten:corrections && automatic ? Math.round(Number(corrections)*100/automatic)/10 : null};
+        const next = {...session,revision:session.revision+1,
+          reviews:[...(session.reviews ?? []).filter(r=>r.pass_number!==session.pass_number),review]};
+        await phone.save(next,'review',undefined,undefined,review);
+        saved(next);
+        return;
+      }
+      await request(path, {pass_number:session.pass_number, satisfaction, effort,
+        corrections:corrections === '' ? null : Number(corrections)});
+      saved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo guardar.');
+    } finally { setBusy(false); }
+  }
+
+  function scale(name:string, hint:string, value:number, change:(n:number) => void) {
+    return <View style={{gap:6}}>
+      <Text style={s.trackTitle}>{name}</Text>
+      <Text style={s.hint}>{hint}</Text>
+      <View style={s.footerOptions}>{[1,2,3,4,5].map(n =>
+        <View key={n}>{button(String(n), () => change(n),
+          {active:value === n, label:`${name} ${n}`, disabled:busy})}</View>)}</View>
+    </View>;
+  }
+  const stats = summary?.current;
+  const data = summary?.coverage;
+  const invalid = stats && Number(corrections) > stats.automatic;
+  return <Modal transparent animationType="fade" onRequestClose={close}>
+    <View style={s.shade}>
+      <View style={s.sheet}>
+        <View style={s.titleRow}>
+          <Text accessibilityRole="header" style={s.h2}>Mi sesión · Pasada {session.pass_number}</Text>
+          {button('Cerrar', close, {icon:'x',iconOnly:true,disabled:busy})}
+        </View>
+        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
+          {!summary && !error && <ActivityIndicator color={accent}/>}
+          {stats && stats.selections > 0 && <>
+            <Text style={s.secondary}>{stats.automatic} selecciones automáticas · {stats.skipped} saltos · {stats.redirected} cambios de pista</Text>
+            {scale('Satisfacción','1 Muy baja · 5 Muy alta',satisfaction,setSatisfaction)}
+            {scale('Esfuerzo','1 Muy poco · 5 Mucho',effort,setEffort)}
+            {stats.automatic > 0 && <>
+              <Text style={s.trackTitle}>Correcciones opcionales</Text>
+              <Text style={s.hint}>¿Cuántas elecciones automáticas tuviste que corregir? Excluye los cambios de ambiente que querías hacer.</Text>
+              <TextInput accessibilityLabel="Correcciones" style={s.input} keyboardType="numeric"
+                placeholder={`De 0 a ${stats.automatic}`} placeholderTextColor={muted} maxLength={5}
+                value={corrections} editable={!busy}
+                onChangeText={text => {if (/^\d*$/.test(text)) setCorrections(text);}}/>
+              {invalid && <Text style={s.hint}>Máximo {stats.automatic} correcciones.</Text>}
+            </>}
+            {button('Guardar valoración', () => void save(),
+              {primary:true,disabled:busy || !effort || !satisfaction || invalid})}
+            <Text style={s.hint}>Puedes editar esta valoración hasta empezar otra pasada. Se guarda en tu equipo.</Text>
+          </>}
+          {summary && summary.reviews.length > 0 && <>
+            <Text style={s.trackTitle}>Últimas valoraciones</Text>
+            {summary.reviews.slice(-5).reverse().map(r =>
+              <Text key={r.pass_number} style={s.secondary}>Pasada {r.pass_number} · Satisfacción {r.satisfaction}/5 · Esfuerzo {r.effort}/5
+                {r.corrections_per_ten != null ? ` · ${r.corrections_per_ten} correcciones por 10` : ''}</Text>)}
+          </>}
+          {data && <>
+            <Text style={s.trackTitle}>Datos de la playlist · {data.total} pistas</Text>
+            <Text style={s.hint}>{data.with_recording_id} con identificador · {data.with_styles} con estilo · {data.with_energy_estimate} con intensidad estimada</Text>
+            <Text style={s.hint}>{data.with_comparable_peer} con datos comparables a otra pista. {data.comparable_pairs} de {data.possible_pairs} pares comparten algún tipo de dato musical antes de tus etiquetas.</Text>
+          </>}
+        </ScrollView>
+      </View>
+    </View>
+  </Modal>;
 }
 
 function time(value: number) {
@@ -65,9 +416,27 @@ function time(value: number) {
   return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 }
 
+type PhonePage='phone'|'profile'|'files'|'sync'|'coverage'|'updates';
+
+function RefreshBubble({pull,loading}:{pull:number;loading:boolean}) {
+  const ready=pull===1;
+  return <View pointerEvents="none" style={[s.refreshBubble,{top:loading?12:60*pull-48}]}>
+    {loading ? <ActivityIndicator color={aqua} accessibilityLabel="Actualizando biblioteca"/> :
+      <svg width="32" height="32" viewBox="0 0 32 32" role="progressbar"
+        aria-label={ready?'Soltar para actualizar':'Progreso de actualización'}
+        aria-valuenow={Math.round(100*pull)} aria-valuemin={0} aria-valuemax={100}>
+        <circle cx="16" cy="16" r="12" stroke={line} strokeWidth="3" fill="none"/>
+        <circle cx="16" cy="16" r="12" stroke={ready?accent:aqua} strokeWidth="3" strokeLinecap="round"
+          fill="none" strokeDasharray={2*Math.PI*12} strokeDashoffset={(1-pull)*2*Math.PI*12} transform="rotate(-90 16 16)"/>
+        <path d={ready?'M10 16l4 4 8-8':'M16 10v12m-5-5 5 5 5-5'} fill="none" stroke={ink}
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+      </svg>}
+  </View>;
+}
+
 export default function App() {
   const {width} = useWindowDimensions();
-  const wide = width >= 1024;
+  const wide = !inApk && width >= 1024;
   const compact = width < 620;
   const player = useAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
@@ -77,40 +446,118 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
-  const [panel, setPanel] = useState<'import'|'spotify'|'credits'|null>(null);
+  const [onlyUnlabeled,setOnlyUnlabeled] = useState(false);
+  const [panel, setPanel] = useState<'import'|'spotify'|'local'|'credits'|'catalog'|PhonePage|null>(inApk ? 'phone' : null);
+  const [account,setAccount] = useState(()=>inApk ? mobile.identity() : undefined);
+  const [online,setOnline]=useState(()=>!inApk || navigator.onLine);
+  const [waiting,setWaiting]=useState(mobile.waitingForLogin);
+  const [loginState,setLoginState]=useState<mobile.LoginState>('checking');
+  const [checkedAt,setCheckedAt]=useState('');
+  const [updateState,setUpdateState]=useState('');
+  const [drawer,setDrawer]=useState(false);
+  const [refreshing,setRefreshing]=useState(false);
+  const guest = useRef(false);
+  const [hasLocal,setHasLocal] = useState(false);
+  const [filterLists,setFilterLists]=useState('');
+  const [shownLists,setShownLists]=useState(30);
+  const [opening,setOpening]=useState('');
+  const reading=useRef<AbortController|null>(null);
+  const [libraryStatus,setLibraryStatus]=useState('Buscando playlists…');
+  const [catalogVersion,setCatalogVersion]=useState(0);
+  const [research,setResearch]=useState('Comprobando catálogo…');
+  const [syncState,setSyncState] = useState('Comprobando…');
+  const positionKey = inApk ? 'position-'+account?.owner : POSITION_KEY;
+  const [pending,setPending] = useState(0);
+  const [removeFiles,setRemoveFiles] = useState(false);
+  const blobUrl = useRef('');
   const [input, setInput] = useState('');
   const [connection, setConnection] = useState<Connection>();
   const [choices, setChoices] = useState<Choice[]>();
-  const [selectedSpotify, setSelectedSpotify] = useState(false);
+  const [combineSpotify, setCombineSpotify] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [usePeriod, setUsePeriod] = useState(() =>
+    !inApk && Platform.OS === 'web' && globalThis.localStorage?.getItem(PERIOD_KEY) === 'yes');
+  const [showGraph, setShowGraph] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
+  const [graph, setGraph] = useState<Neighbors>();
+  const [graphError, setGraphError] = useState('');
+  const [ambienceDraft, setAmbienceDraft] = useState('');
   const lock = useRef(false);
   const started = useRef(false);
   const loadedTrack = useRef<number|null>(null);
-  const handled = useRef<string|null>(null);
+  const playingTrack = useRef<number|null>(null);
   const seekOnLoad = useRef<number|null>(null);
-  const generation = useRef(0);
+  const spotifyStartedHere = useRef(false);
+  const spotifySelection = useRef<string | undefined>(undefined);
 
   function persist(next: Session) {
     setSession(next);
-    if (Platform.OS === 'web' && !next.tracks.some(track => track.spotify_uri)) {
+    if (!inApk && Platform.OS === 'web' && !next.tracks.some(track => track.spotify_uri)) {
       globalThis.localStorage?.setItem(STORAGE_KEY, next.id);
     }
   }
 
-  async function openPlaylist(playlist: Playlist) {
-    const next = await request<Session>('/api/sessions', playlist);
-    if (session?.tracks.some(track => track.spotify_uri)) {
+  async function releaseSession() {
+    if (!inApk && session?.tracks.some(track => track.spotify_uri)) {
       await request(`/api/sessions/${session.id}`, undefined, 'DELETE');
     }
+  }
+
+  async function openPlaylist(playlist: Playlist,quick=false,signal?:AbortSignal) {
+    if (!playlist.tracks.length) throw new Error('Esta biblioteca no tiene pistas disponibles.');
+    if (!inApk) await pauseSpotifyPlayback();
+    const updates=inApk && account && playlist.tracks.some(t=>t.spotify_uri)
+      ? await phone.catalog().catch(()=>undefined) : undefined;
+    const next = inApk ? await engine.create(playlist,updates,
+      gaps=>phone.queueResearch(gaps).catch(()=>setResearch('No se pudieron guardar los pendientes.'))) : await request<Session>('/api/sessions', playlist);
+    if (signal?.aborted) throw new Error('Lectura cancelada.');
+    await releaseSession();
+    if (quick && inApk) {
+      const playing=engine.apply(next,'play',{id:1});
+      displaySession(playing,playlist.unavailable);
+      await playSelection(playing.tracks[0],playing);
+    } else displaySession(next,playlist.unavailable);
+  }
+
+  function displaySession(next:Session, unavailable=0) {
     player.pause();
+    if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+    blobUrl.current = '';
+    setRemoveFiles(false);
     loadedTrack.current = null;
     seekOnLoad.current = null;
-    handled.current = null;
+    playingTrack.current = null;
+    spotifySelection.current = undefined;
+    setShowGraph(false);
+    setShowFeedback(false);
+    setShowSummary(false);
     setSearch('');
+    setOnlyUnlabeled(false);
+    setShowQueue(false);
     setPanel(null);
-    setNotice(playlist.unavailable ? `Spotify no devolvió ${playlist.unavailable} entradas reproducibles.` : '');
+    setNotice(unavailable ? `Hay ${unavailable} entradas sin reproducción disponible.` : '');
     persist(next);
-    setSelectedSpotify(next.tracks.some(track => Boolean(track.spotify_uri)));
+  }
+
+  function chooseAudio() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'audio/*';
+    input.multiple = true;
+    input.onchange = () => {
+      const files = Array.from(input.files ?? []);
+      if (!files.length) return;
+      void run(async () => {
+        try {
+          guest.current=!mobile.identity();
+          const next = await phone.importFiles(files,n=>setNotice(`Preparando ${n} de ${files.length}`));
+          displaySession(next,files.length-next.tracks.length);
+          setHasLocal(true);
+        } catch (error) { setNotice(''); throw error; }
+      });
+    };
+    input.click();
   }
 
   async function run(task: () => Promise<void>) {
@@ -118,12 +565,166 @@ export default function App() {
     lock.current = true;
     setBusy(true);
     setMessage('');
+    if (inApk) setNotice('');
     try { await task(); }
-    catch (error) { setMessage(error instanceof Error ? error.message : 'La acción falló.'); }
-    finally { lock.current = false; setBusy(false); }
+    catch (error) { setMessage(inApk && error instanceof TypeError
+      ? panel === 'spotify' || selectedSpotify ? 'Spotify necesita Internet. Puedes escuchar tus archivos sin conexión.'
+        : 'No pudimos conectar con DQueue. Comprueba internet y vuelve a intentar.'
+      : error instanceof Error ? error.message : 'La acción falló.'); }
+    finally { lock.current = false; setBusy(false); setRefreshing(false); }
   }
 
   useEffect(() => {
+    if (!inApk || !account) return;
+    let mounted=true;
+    phone.resume().then(saved=>{if (mounted) setHasLocal(!!saved);})
+      .catch(()=>{if (mounted) setMessage('No se pudo abrir la biblioteca local.');});
+    const stop=phone.watchSync((n,status)=>{setPending(n);setSyncState(status);});
+    const stopResearch=phone.watchResearch(setResearch,()=>setCatalogVersion(v=>v+1));
+    const stopLibrary=watchLibrary(setLibraryStatus,(items,fresh)=>{
+      setChoices(items);
+      if (fresh) setCheckedAt(new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}));
+    });
+    return ()=>{mounted=false;stop();stopResearch();stopLibrary();};
+  },[account]);
+
+  useEffect(()=>{
+    if (!inApk || !account || !catalogVersion || !session?.tracks.some(t=>t.privateKey)) return;
+    let current=true;
+    const id=session.id;
+    Promise.all([phone.catalog(),session.tracks.some(t=>t.spotify_uri) ? engine.index() : Promise.resolve(new Uint8Array())]).then(([updates,bytes])=>{
+      if (current) setSession(s=>s?.id===id ? engine.refreshTracks(s,bytes,updates) : s);
+    }).catch(()=>{if(current) setResearch('Actualización pendiente al reabrir la lista.');});
+    return ()=>{current=false;};
+  },[catalogVersion,session?.id,account]);
+
+  async function signOut() {
+    player.pause();
+    await phone.pruneCache().catch(()=>{});
+    if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+    mobile.disconnect();
+    setSession(undefined);
+    setConnection(undefined);
+    setChoices(undefined);
+    setAccount(undefined);
+    setHasLocal(false);
+    setPanel('phone');
+    location.reload();
+  }
+
+  function toTop() {
+    if (Platform.OS==='web') document.getElementById('phone-scroll')?.scrollTo({top:0});
+  }
+  function home() {
+    setDrawer(false);
+    setShowQueue(false); setShowSummary(false); setShowGraph(false);
+    setNotice(''); setMessage(''); setRemoveFiles(false);
+    setSearch(''); setOnlyUnlabeled(false);
+    setPanel(inApk ? 'phone' : null);
+    toTop();
+  }
+  function goBack() {
+    if (drawer) {setDrawer(false);return true;}
+    if (showGraph) {setShowGraph(false);return true;}
+    if (showSummary) {setShowSummary(false);return true;}
+    if (busy) return true;
+    if (removeFiles) {setRemoveFiles(false);return true;}
+    if (showQueue) {setShowQueue(false);return true;}
+    if (panel==='phone') {
+      const scroll=document.getElementById('phone-scroll');
+      if (scroll && scroll.scrollTop>0) {toTop();return true;}
+      return false;
+    }
+    if (panel===null && search) {setSearch(''); return true;}
+    home(); return true;
+  }
+  async function checkVersion() {
+    setUpdateState('checking');
+    try { setUpdateState(await mobile.latestVersion()); }
+    catch { setUpdateState('failed'); }
+  }
+  async function loadChoices() {
+    const items=await mobile.playlists();
+    setChoices(items);
+    setCheckedAt(new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}));
+    return items;
+  }
+  function refresh() {
+    if (lock.current || !account) return;
+    setRefreshing(true);
+    if (panel==='coverage') {
+      window.dispatchEvent(new Event('dqueue-coverage'));
+      return;
+    }
+    void run(async()=>{
+      if (!navigator.onLine) throw new Error('Sin conexión. Conservamos tus datos y tu cola.');
+      phone.refreshSync();
+      updateLibrary?.(await loadChoices());
+    });
+  }
+  const canPull=!!account && (panel==='phone' || panel==='spotify' || panel==='coverage' || (!panel && !showQueue));
+  const pull=usePhoneNavigation(refresh,goBack,!canPull || busy || showGraph || showSummary || drawer);
+
+  useEffect(()=>{
+    if (!drawer) return;
+    const sheet=document.getElementById('phone-menu');
+    const escape=(event:KeyboardEvent)=>{if (event.key==='Escape') setDrawer(false);};
+    document.addEventListener('keydown',escape);
+    document.getElementById('close-menu')?.focus();
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      sheet?.animate?.([{transform:'translateX(-100%)'},{transform:'translateX(0)'}],{duration:190,easing:'ease-out'});
+    return ()=>{
+      document.removeEventListener('keydown',escape);
+      document.getElementById('open-menu')?.focus();
+    };
+  },[drawer]);
+
+  useEffect(()=>{
+    if (!inApk) return;
+    const update=()=>{setOnline(navigator.onLine);setWaiting(mobile.waitingForLogin());};
+    const stop=mobile.watchLogin(setLoginState);
+    window.addEventListener('online',update);
+    window.addEventListener('offline',update);
+    document.addEventListener('visibilitychange',update);
+    return ()=>{
+      stop();
+      window.removeEventListener('online',update);
+      window.removeEventListener('offline',update);
+      document.removeEventListener('visibilitychange',update);
+    };
+  },[]);
+  useEffect(()=>{
+    if (!waiting) return;
+    const timer=setTimeout(()=>setWaiting(mobile.waitingForLogin()),600100);
+    return ()=>clearTimeout(timer);
+  },[waiting]);
+  useEffect(()=>{
+    if (!inApk || busy) return;
+    function onReturn() {
+      if (lock.current) return;
+      const query=mobile.takeLogin();
+      if (!query || mobile.identity()) return;
+      void run(async()=>{
+        try {await mobile.finishLogin(query);}
+        finally {setWaiting(mobile.waitingForLogin());}
+        if (guest.current) { location.reload(); return; }
+        setAccount(mobile.identity());
+        setConnection({enabled:true, connected:true});
+        home();
+        setNotice('');
+      });
+    }
+    window.addEventListener('dqueue-login',onReturn);
+    onReturn();
+    return ()=>window.removeEventListener('dqueue-login',onReturn);
+  },[busy]);
+
+  useEffect(() => {
+    if (inApk) {
+      setLoading(false);
+      if (account) setConnection({enabled:true,connected:true});
+      return;
+    }
     if (started.current) return;
     started.current = true;
     (async () => {
@@ -145,26 +746,60 @@ export default function App() {
   const byId = useMemo(() => new Map(session?.tracks.map(track => [track.id, track])), [session?.tracks]);
   const passed = useMemo(() => new Set(session?.history.map(event => event.id)), [session?.history]);
   const current = session?.current_id == null ? undefined : byId.get(session.current_id);
-  const queue = session ? [...session.manual_queue, ...session.upcoming]
-    .map(id => byId.get(id)!).filter(Boolean) : [];
+  const queue = session ? [...session.manual_queue, ...session.upcoming].flatMap(id => {
+    const track = byId.get(id);
+    return track ? [track] : [];
+  }) : [];
+  const selectedSpotify = Boolean(session?.tracks.some(track => track.spotify_uri));
+  const selectedLocal = Boolean(session?.tracks.some(track => track.audio_url && !track.spotify_uri));
+  const mixed = selectedSpotify && selectedLocal;
+  const linked = useMemo(()=>{
+    if (!inApk || !session || !selectedSpotify) return;
+    const tracks=session.tracks.filter(t=>t.spotify_uri);
+    const labeled=tracks.filter(t=>t.link==='labeled').length;
+    return {labeled, pending:tracks.length-labeled, unavailable:tracks.some(t=>t.link==='unavailable')};
+  },[session?.tracks,selectedSpotify]);
   const available = session ? session.tracks.length - session.history.length : 0;
   const complete = Boolean(session?.history.length && !current && available === 0);
   const coverage = session?.tracks.filter(t => t.tags.length || t.tempo != null ||
-    t.loudness != null || t.ab_loudness != null || t.onset_rate != null).length ?? 0;
+    t.loudness != null || t.ab_loudness != null || t.onset_rate != null || t.styles?.length).length ?? 0;
   const visible = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    return (session?.tracks ?? []).filter(t => !query || `${t.title} ${t.artist}`.toLocaleLowerCase().includes(query));
-  }, [session?.tracks, search]);
+    return (session?.tracks ?? []).filter(t => (!onlyUnlabeled || (t.spotify_uri && t.link!=='labeled'))
+      && (!query || `${t.title} ${t.artist}`.toLocaleLowerCase().includes(query)));
+  }, [session?.tracks, search, onlyUnlabeled]);
 
-  function playAudio(track: Track) {
+  useEffect(() => {
+    setGraph(undefined);
+    setGraphError('');
+    if (!showGraph || !current || !session) return;
+    let stale = false;
+    (inApk ? Promise.resolve(engine.neighbors(session,current)) :
+      request<Neighbors>(`/api/sessions/${session.id}/neighbors/${current.id}`))
+      .then(data => {
+        if (!stale) {
+          setGraph(data);
+          setAmbienceDraft(data.ambiences.join(', '));
+        }
+      })
+      .catch(() => { if (!stale) setGraphError('No se pudieron cargar las conexiones.'); });
+    return () => { stale = true; };
+  }, [showGraph, session?.id, session?.revision, current?.id, session?.tracks]);
+
+  async function playAudio(track: Track, sessionId = session?.id) {
     if (!track.audio_url) return;
     if (loadedTrack.current !== track.id) {
-      const uri = API ? API + track.audio_url : new URL(track.audio_url, globalThis.location.href).href;
+      const uri = inApk ? await phone.audioUrl(track.id) :
+        API ? API + track.audio_url : new URL(track.audio_url, globalThis.location.href).href;
+      if (inApk) {
+        if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+        blobUrl.current = uri;
+      }
       seekOnLoad.current = null;
       if (Platform.OS === 'web') {
         try {
-          const position = JSON.parse(globalThis.localStorage?.getItem(POSITION_KEY) ?? 'null');
-          if (position?.session === session?.id && position?.track === track.id &&
+          const position = JSON.parse(globalThis.localStorage?.getItem(positionKey) ?? 'null');
+          if (position?.session === sessionId && position?.track === track.id &&
               Number.isFinite(position.seconds) && position.seconds > 0 && position.seconds < (track.seconds ?? 32)) {
             seekOnLoad.current = position.seconds;
           }
@@ -176,12 +811,70 @@ export default function App() {
     player.play();
   }
 
+  async function pauseSpotifyPlayback() {
+    if (inApk || !spotifyStartedHere.current || !connection?.connected) return;
+    await request('/api/spotify/control', {action:'pause'});
+    spotifyStartedHere.current = false;
+  }
+
+  async function playSelection(track: Track, state: Session) {
+    if (track.spotify_uri) {
+      if (!connection?.connected) {
+        setNotice('Conecta Spotify o abre esta pista en tu reproductor.');
+        return;
+      }
+      player.pause();
+      const tracks = new Map(state.tracks.map(item => [item.id, item]));
+      const uris = [track.spotify_uri];
+      const singleTrack = state.tracks.some(item => !item.spotify_uri);
+      if (!singleTrack) {
+        for (const id of [...state.manual_queue, ...state.upcoming]) {
+          const uri = tracks.get(id)?.spotify_uri;
+          if (!uri || uris.length >= 40) break;
+          uris.push(uri);
+        }
+      }
+      if (inApk) await mobile.play(uris);
+      else await request('/api/spotify/play', {uris});
+      spotifyStartedHere.current = true;
+      spotifySelection.current = `${state.id}:${track.id}`;
+      setNotice(inApk ? 'Selección enviada al dispositivo activo de Spotify.' : singleTrack
+        ? 'Pista enviada a Spotify. Usa Siguiente en DQueue para continuar esta cola.'
+        : 'Orden enviado a Spotify. Los cambios externos aún no actualizan DQueue.');
+    } else if (track.audio_url) {
+      await pauseSpotifyPlayback();
+      await playAudio(track, state.id);
+    }
+  }
+
+  function saveFeeling(choice:FeelingChoice) {
+    if (!account || !current?.privateKey || !session) return;
+    const key=current.privateKey, id=session.id;
+    void run(async()=>{
+      const stats=await phone.rememberFeeling(key,choice);
+      if (mobile.identity()?.owner!==account.owner) return;
+      setSession(old=>old?.id===id ? engine.respond(old,key,stats) : old);
+    });
+  }
+
   async function act(kind: string, data: Record<string, unknown> = {}, playNext = false) {
     if (!session) return;
     await run(async () => {
       let next: Session;
-      try {
-        next = await request(`/api/sessions/${session.id}/actions`, {kind, revision:session.revision, ...data});
+      if (inApk) {
+        next = engine.apply(session,kind,data);
+        if (!selectedSpotify) await phone.save(next,kind,Number(data.id) || undefined);
+      } else try {
+        const update = await request<Omit<Session, 'tracks'> & {tracks?: Track[]}>(
+          `/api/sessions/${session.id}/actions?compact=true`, {
+          kind, revision:session.revision, ...data,
+          ...(!selectedSpotify && current?.audio_url && loadedTrack.current === current.id &&
+            ['finish','skip','play','restart'].includes(kind) && status.isLoaded &&
+            Number.isFinite(status.currentTime) && status.currentTime >= 0 &&
+            {position_seconds:Math.round(status.currentTime * 10) / 10}),
+          ...(usePeriod && !selectedSpotify && {period:period()}),
+        });
+        next = {...update, tracks:update.tracks ?? session.tracks};
       } catch (error) {
         if (error instanceof Error && error.message.startsWith('La sesión se actualizó')) {
           persist(await request(`/api/sessions/${session.id}`));
@@ -189,25 +882,38 @@ export default function App() {
         throw error;
       }
       persist(next);
+      if (kind === 'direction' && next.direction_supported === false) {
+        setNotice('No quedan pistas automáticas con datos que indiquen esa intensidad.');
+      } else if (kind === 'direction' || kind === 'restart' || kind === 'play') setNotice('');
+      if (kind === 'label') setNotice('Intensidad actualizada para la cola automática.');
+      if (kind === 'ambience') setNotice('Ambientes actualizados para la cola automática.');
       if (next.current_id !== session.current_id || kind === 'restart') {
-        generation.current += 1;
+        setShowGraph(false);
+        playingTrack.current = null;
         player.pause();
         loadedTrack.current = null;
         seekOnLoad.current = null;
-        if (Platform.OS === 'web') globalThis.localStorage?.removeItem(POSITION_KEY);
+        if (Platform.OS === 'web') globalThis.localStorage?.removeItem(positionKey);
         const track = next.tracks.find(t => t.id === next.current_id);
-        if (playNext && track) playAudio(track);
+        if (playNext && track) {
+          if (kind !== 'play' && current && Boolean(current.spotify_uri) !== Boolean(track.spotify_uri)) {
+            if (current.spotify_uri) await pauseSpotifyPlayback();
+            setNotice('La siguiente pista usa otro reproductor. Pulsa Reproducir para continuar.');
+          } else {
+            await playSelection(track, next);
+          }
+        }
       }
     });
   }
 
   useEffect(() => {
-    if (!current?.audio_url || !status.didJustFinish || loadedTrack.current !== current.id || busy) return;
-    const key = `${session?.id}:${current.id}:${generation.current}`;
-    if (handled.current === key) return;
-    handled.current = key;
+    if (!current?.audio_url || loadedTrack.current !== current.id) return;
+    if (status.playing && !status.didJustFinish) playingTrack.current = current.id;
+    if (!status.didJustFinish || playingTrack.current !== current.id || busy) return;
+    playingTrack.current = null;
     void act('finish', {id: current.id}, true);
-  }, [status.didJustFinish, current?.id, busy]);
+  }, [status.playing, status.didJustFinish, current?.id, busy]);
 
   useEffect(() => {
     if (seekOnLoad.current === null || !status.isLoaded || loadedTrack.current !== current?.id) return;
@@ -221,43 +927,84 @@ export default function App() {
   function play() {
     if (complete) {
       void act('restart');
+    } else if (current?.spotify_uri && session) {
+      void run(() => playSelection(current, session));
     } else if (current?.audio_url) {
       if (status.playing) {
         player.pause();
-        if (Platform.OS === 'web') {
-          globalThis.localStorage?.setItem(POSITION_KEY, JSON.stringify({
+        if (Platform.OS === 'web' && (!inApk || account)) {
+          globalThis.localStorage?.setItem(positionKey, JSON.stringify({
             session:session?.id, track:current.id, seconds:status.currentTime,
           }));
         }
-      } else playAudio(current);
+      } else if (session) void run(() => playSelection(current, session));
     } else if (!current) {
       void act('play', {}, true);
     }
   }
 
-  function sendSpotify() {
+  function remote(action: 'previous'|'next'|'resume'|'pause'|'queue') {
     if (!current?.spotify_uri) return;
-    const uris = [current, ...queue].map(t => t.spotify_uri).filter(Boolean);
     void run(async () => {
-      await request('/api/spotify/play', {uris});
-      setNotice('Enviamos el orden visible a tu reproductor de Spotify.');
+      if (inApk) await mobile.control(action,current.spotify_uri!);
+      else await request('/api/spotify/control', {action, ...(action === 'queue' && {uri: current.spotify_uri})});
+      if (action === 'pause') spotifyStartedHere.current = false;
+      if (action === 'resume') spotifyStartedHere.current = true;
+      setNotice('Orden enviada a Spotify. La selección de DQueue se mantiene.');
     });
   }
 
   function rate(field: 'song'|'placement', rating: 'like'|'dislike') {
     if (!session || !current) return;
     void run(async () => {
-      await request(`/api/sessions/${session.id}/ratings`, {occurrence_id:current.id, [field]:rating});
-      setNotice('Guardamos tu valoración para la evaluación.');
+      if (inApk) {
+        const next = {...session, revision:session.revision+1, votes:{...session.votes}};
+        const from = session.history.at(-1)?.id;
+        if (field === 'placement' && from) {
+          const key = from+'/'+current.id+'/'+session.direction;
+          const old = next.votes[key] ?? {sum:0,count:0};
+          next.votes[key] = {sum:old.sum+(rating==='like'?1:-1),count:old.count+1};
+        }
+        await phone.save(next,field,current.id,rating);
+        persist(next);
+      } else await request(`/api/sessions/${session.id}/ratings`, {
+        occurrence_id:current.id, pass_number:session.pass_number, [field]:rating,
+      });
+      setNotice('Valoración guardada para esta escucha.');
+      setShowFeedback(false);
     });
   }
 
   function openSpotifyPanel() {
     const next = panel === 'spotify' ? null : 'spotify';
+    setCombineSpotify(false);
+    setFilterLists(''); setShownLists(30);
     setPanel(next);
-    if (next && connection?.connected) {
-      void run(async () => setChoices(await request<Choice[]>('/api/spotify/playlists')));
+    if (next && connection?.connected && (!inApk || !choices)) {
+      void run(inApk ? async()=>{await loadChoices();} : async () => setChoices(await request<Choice[]>('/api/spotify/playlists')));
     }
+  }
+
+  async function loadPlaylist(path: string, combine = false, choice?: Choice,quick=false) {
+    if (inApk) {
+      const ctl=new AbortController();
+      reading.current=ctl;
+      try {
+        if (quick && !navigator.onLine) throw new Error('Spotify necesita internet para reproducir.');
+        const music=await openMusic(choice,setOpening,ctl.signal);
+        return await openPlaylist({title:choice?.name ?? 'Canciones que te gustan',...music},quick,ctl.signal);
+      } finally { reading.current=null;setOpening(''); }
+    }
+    const playlist=await request<Playlist>(path);
+    if (!combine || !session) return openPlaylist(playlist);
+    if (!playlist.tracks.length) throw new Error('Esta biblioteca no tiene pistas disponibles.');
+    const tracks = session.tracks.map(({id, ...track}) => track).concat(playlist.tracks);
+    if (tracks.length > 10_000) throw new Error('La playlist combinada admite hasta 10 000 pistas.');
+    await openPlaylist({...playlist, title:'Biblioteca combinada', tracks});
+  }
+
+  function openLocalPanel() {
+    setPanel(panel === 'local' ? null : 'local');
   }
 
   function thumbnail(size: number, active = false) {
@@ -286,10 +1033,12 @@ export default function App() {
       </View>
     </Pressable>
     <View style={s.libraryActions}>
+      {button('Música local', openLocalPanel, {icon:'folder',disabled:busy || loading})}
       {button('Importar playlist', () => setPanel(panel === 'import' ? null : 'import'), {icon:'upload'})}
       {button('Spotify', openSpotifyPanel, {icon:'headphones'})}
     </View>
     <View style={s.libraryBottom}>
+      {button('Datos musicales', () => setPanel(panel === 'catalog' ? null : 'catalog'), {icon:'database',active:panel === 'catalog'})}
       {button('Créditos', () => setPanel(panel === 'credits' ? null : 'credits'), {icon:'info'})}
     </View>
   </View>;
@@ -318,25 +1067,107 @@ export default function App() {
     </View>)}
   </View>;
 
+  const verified=online && loginState==='connected';
+  const connectionInfo=account && <View style={{gap:5}}>
+    <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+      <Feather name={verified?'check-circle':'alert-circle'} size={18} color={verified?aqua:muted}/>
+      <Text style={[s.trackTitle,s.flex,verified && s.activeText]} accessibilityLiveRegion="polite">
+        {!online ? 'Sin conexión · Cuenta guardada' : verified ? 'Spotify conectado' :
+          loginState==='expired' ? 'Vuelve a iniciar sesión' : loginState==='checking' ?
+          'Verificando Spotify…' : 'No se pudo verificar Spotify'}
+      </Text>
+    </View>
+    <Text style={s.hint}>{account.name}{choices ? ' · '+choices.length+(choices.length===1?' playlist':' playlists') : ''}{checkedAt ? ' · '+checkedAt : ''}</Text>
+    {online && loginState==='expired' && <Text style={s.hint}>Cierra sesión en Perfil y vuelve a conectar Spotify. Tus datos locales se conservan.</Text>}
+  </View>;
+  const versionPanel=<View style={s.box}>
+    <Text style={s.trackTitle}>DQueue · v{mobile.version}</Text>
+    <Text style={s.hint} accessibilityLiveRegion="polite">{updateState==='checking'?'Consultando la web…':
+      updateState==='failed'?'No pudimos consultar la versión. Revisa tu conexión.':
+      updateState===mobile.version?'Tienes la última versión.':updateState ?
+        'Disponible v'+updateState+'. Descarga la APK e instálala encima de la actual.' :
+        'Comprueba si hay una nueva versión para Android.'}</Text>
+    {updateState && !['checking','failed',mobile.version].includes(updateState) ?
+      button('Descargar actualización',()=>location.assign(mobile.website),{icon:'download'}) :
+      button('Buscar actualización',()=>void checkVersion(),{icon:'download-cloud',disabled:updateState==='checking'})}
+  </View>;
+
+  const rows=(choices ?? []).filter(c=>panel!=='spotify' || c.name.toLocaleLowerCase().includes(filterLists.trim().toLocaleLowerCase()));
+  function playlistRow(choice:Choice,i:number) {
+    const open=(play=false)=>void run(()=>loadPlaylist('/api/spotify/playlists/'+choice.id,false,choice,play));
+    return <View style={s.musicRow} key={choice.id}>
+      <Pressable accessibilityRole="button" accessibilityLabel={choice.name} onPress={()=>open()} disabled={busy}
+        style={({pressed})=>[s.openMusic,pressed && s.pressed]}>
+        <View style={s.record}><Image source={cover} style={{width:46,height:46,transform:[{rotate:(i*97%360)+'deg'},{scale:1.44}]}}/>
+          <View style={s.spindle}/></View>
+        <View style={s.flex}><Text style={s.musicTitle} numberOfLines={1}>{choice.name}</Text>
+          <Text style={s.secondary}>Abrir playlist</Text></View>
+      </Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={'Escuchar '+choice.name} onPress={()=>open(true)}
+        disabled={busy} style={({pressed})=>[s.playRound,pressed && s.pressed]}>
+        <Feather name="play" size={18} color={accent}/>
+      </Pressable>
+    </View>;
+  }
+  const shelf=account && <>
+    <View style={s.playHero}>
+      <Image source={cover} style={s.paper} resizeMode="cover"/>
+      <View style={s.heroCopy}>
+        <Text style={s.kicker}>SPOTIFY  /  FAVORITAS</Text>
+        <Text style={s.playHeading}>Tu música</Text>
+        {button('Reproducir',()=>void run(()=>loadPlaylist('/api/spotify/saved',false,undefined,true)),
+          {label:'Reproducir favoritas',icon:'play',primary:true,disabled:busy})}
+        <Pressable accessibilityRole="button" accessibilityLabel="Canciones que te gustan" disabled={busy}
+          style={s.songsLink} onPress={()=>void run(()=>loadPlaylist('/api/spotify/saved'))}>
+          <Text style={s.linkText}>Ver canciones</Text><Feather name="arrow-up-right" size={15} color={aqua}/>
+        </Pressable>
+      </View>
+    </View>
+    {!online && <Text style={s.hint}>Sin conexión · Spotify necesita internet</Text>}
+    {online && !choices && <View style={s.syncLine}>
+      {loginState!=='expired' && <ActivityIndicator size="small" color={aqua}/>}
+      <Text style={[s.hint,s.flex]}>{loginState==='expired'?'Vuelve a conectar Spotify desde Perfil.':libraryStatus}</Text>
+    </View>}
+    <View style={s.sectionHeading}>
+      <Text style={s.h2}>Tus playlists</Text>
+      {panel==='phone' && button('Ver todas',openSpotifyPanel,{label:'Ver Spotify',icon:'arrow-right',disabled:busy})}
+    </View>
+    {panel==='spotify' && !!choices?.length && <TextInput style={s.input} placeholder="Buscar una playlist" placeholderTextColor={muted}
+      accessibilityLabel="Buscar una playlist" value={filterLists} onChangeText={setFilterLists}/>}
+    {choices && rows.length===0 && <Text style={s.hint}>{choices.length ? 'No hay coincidencias.' : 'Spotify no devolvió playlists.'}</Text>}
+    {!choices && !busy && /interrumpida|pendiente|parcial/i.test(libraryStatus) && button('Reintentar carga',refresh,{icon:'refresh-cw'})}
+    <View>{(panel==='phone'?rows.slice(0,4):rows.slice(0,shownLists)).map(playlistRow)}</View>
+    {panel==='spotify' && rows.length>shownLists && button('Mostrar más',()=>setShownLists(n=>n+30),{icon:'chevron-down'})}
+    <View style={s.actions}>
+      {button('Abrir Spotify',()=>location.assign('https://open.spotify.com/'),{icon:'external-link'})}
+    </View>
+  </>;
+
   const header = <View style={s.intro}>
-    {(!showQueue || wide) && <>
+    {(!showQueue || wide) && (!inApk || (session && !panel)) && <>
       <View style={[s.hero,compact && s.heroCompact]}>
         <View style={s.heroText}>
           <Text style={s.heroLabel}>{session?.title === 'Contrastes' ? 'Playlist de prueba' : 'Playlist'}</Text>
           <Text style={[s.title,compact && s.titleCompact]} numberOfLines={3} accessibilityRole="header">
             {session?.title ?? 'Tu playlist'}
           </Text>
-          <Text style={s.meta}>{session ? `${session.tracks.length} pistas · ${coverage} con datos musicales` : ''}</Text>
+          <Text style={s.meta}>{linked ? `${linked.labeled} con etiquetas · ${linked.pending} por clasificar`
+            : session ? `${session.tracks.length} pistas · ${coverage} con datos musicales` : ''}</Text>
           <View style={s.heroActions}>
-            {button(complete ? 'Otra pasada' : status.playing ? 'Pausar' : 'Reproducir', current?.spotify_uri ? sendSpotify : play,
+            {button(complete ? 'Otra pasada' : status.playing ? 'Pausar' : 'Reproducir', play,
               {icon:status.playing ? 'pause':'play',primary:true,disabled:busy || !session ||
                 Boolean(current && !current.audio_url && (!current.spotify_uri || !connection?.connected))})}
           </View>
         </View>
         <Image source={cover} style={[s.heroImage,compact && s.heroImageCompact]} resizeMode="cover" />
       </View>
-      {!wide && <View style={s.actions}>
+      {linked?.unavailable && <Text style={s.hint}>No se pudo abrir el catálogo. Tu playlist sigue disponible.</Text>}
+      {linked && linked.pending>0 && button(onlyUnlabeled ? 'Ver todas las pistas' : 'Ver pendientes de clasificación',
+        ()=>setOnlyUnlabeled(!onlyUnlabeled),{active:onlyUnlabeled,icon:'filter'})}
+      {!wide && !inApk && <View style={s.actions}>
+        {button('Música local', openLocalPanel, {icon:'folder',disabled:busy || loading})}
         {button('Importar', () => setPanel(panel === 'import' ? null : 'import'), {icon:'upload'})}
+        {button('Datos musicales', () => setPanel(panel === 'catalog' ? null : 'catalog'), {icon:'database',active:panel === 'catalog'})}
         {button('Spotify', openSpotifyPanel, {icon:'headphones'})}
         {button('Créditos', () => setPanel(panel === 'credits' ? null : 'credits'), {icon:'info'})}
         {session?.title !== 'Contrastes' && button('Contrastes', () => void run(async () =>
@@ -354,22 +1185,107 @@ export default function App() {
         await openPlaylist(playlist); setInput('');
       }), {primary:true, disabled:busy || !input.trim()})}
     </View>}
-    {panel === 'spotify' && <View style={s.box}>
-      <Text style={s.h2}>Playlists de Spotify</Text>
+    {panel === 'local' && <View style={s.box}>
+      <Text style={s.h2}>Música local</Text>
+      <Text style={s.secondary}>Usa la carpeta configurada en DQUEUE_MUSIC_DIR.</Text>
+      <View style={s.actions}>
+        {button('Abrir archivos', () => void run(() => loadPlaylist('/api/local')),
+          {icon:'folder',disabled:busy})}
+        {selectedSpotify && !mixed && button('Combinar con esta playlist',
+          () => void run(() => loadPlaylist('/api/local', true)), {icon:'plus',disabled:busy})}
+      </View>
+    </View>}
+    {panel === 'coverage' && account && <CoveragePanel busy={busy} run={run} research={research}/>}
+    {panel === 'phone' && <>
+      {shelf}
+      {!account && <View style={s.box}>
+        <Text style={s.h2}>{waiting ? 'Esperando a Spotify' : 'Spotify sin conectar'}</Text>
+        <Text style={s.hint}>{waiting ? 'Acepta en el navegador y elige abrir DQueue. Si ya volviste y sigue pendiente, intenta conectar otra vez.' :
+          'Conecta tu cuenta para abrir tus playlists. Tus valoraciones se guardan por separado.'}</Text>
+        {!hasLocal ? button('Conectar Spotify',()=>void run(async()=>{
+          if (!navigator.onLine) throw new Error('Necesitas internet para conectar Spotify.');
+          await mobile.authorize(); setWaiting(true);
+        }),{primary:true,icon:'headphones',disabled:busy}) :
+          button('Salir del modo invitado',()=>location.reload(),{disabled:busy})}
+        <Text style={s.hint}>El catálogo común recibe huellas y campos faltantes. Tus recuentos de cobertura se sincronizan en privado. Las playlists quedan en el teléfono.</Text>
+      </View>}
+      {(!account || !online) && button('Archivos locales',()=>setPanel('files'),{icon:'folder',disabled:busy})}
+    </>}
+    {panel==='files' && <>
+      <View style={[s.hero,s.heroCompact]}>
+        <Image source={cover} style={[s.heroImage,s.heroImageCompact]} resizeMode="cover"/>
+        <View style={s.heroText}>
+          <Text style={s.heroLabel}>Cola inteligente · Sin conexión</Text>
+          <Text style={[s.title,s.titleCompact]}>Archivos locales</Text>
+          <Text style={s.meta}>Elige canciones de tu teléfono y empieza por cualquiera.</Text>
+          {hasLocal ? button('Continuar', () => void run(async () => {
+            const saved = await phone.resume();
+            if (saved) displaySession(saved);
+          }),{primary:true,icon:'play',disabled:busy}) :
+          button('Elegir archivos',chooseAudio,{primary:true,icon:'folder',disabled:busy})}
+        </View>
+      </View>
+      <Text style={s.hint}>{account ? 'Tus copias locales están disponibles sin conexión en esta cuenta.' : 'Modo invitado · Los archivos y las valoraciones solo duran hasta salir. Inicia sesión primero para conservarlos.'}</Text>
+      {hasLocal && <>
+        <View style={s.actions}>
+          {button('Reemplazar lista',chooseAudio,{icon:'folder',disabled:busy})}
+          {button(removeFiles ? 'Confirmar borrado' : 'Quitar copias', () => {
+            if (!removeFiles) {setRemoveFiles(true); return;}
+            void run(async () => {
+              await phone.clearFiles();
+              if (!selectedSpotify) {
+                player.pause(); setSession(undefined);
+                if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+                blobUrl.current = '';
+              }
+              setHasLocal(false);setRemoveFiles(false);setNotice('Se quitaron las copias locales.');
+            });
+          },{disabled:busy})}
+        </View>
+        <Text style={s.hint}>Reemplazar o quitar borra la lista guardada y sus copias. Conservas los originales y los eventos pendientes.</Text>
+      </>}
+    </>}
+    {panel==='profile' && account && <View style={s.box}>
+      <Text style={s.h2}>Perfil</Text>
+      {connectionInfo}
+      <Text style={s.hint}>Tus valoraciones y tus archivos locales pertenecen a esta cuenta. Para cambiar de cuenta, cierra sesión y elige la otra en Spotify.</Text>
+      {button('Cerrar sesión',()=>void run(signOut),{icon:'log-out',disabled:busy})}
+    </View>}
+    {panel==='updates' && versionPanel}
+    {panel === 'sync' && account && <View style={s.box}>
+      <Text style={s.h2}>Sincronización automática</Text>
+      <Text style={s.trackTitle}>Eventos · {syncState}</Text>
+      {pending>=0 && <Text style={s.secondary}>{pending} eventos pendientes</Text>}
+      <Text style={s.hint}>Mientras DQueue está abierta se envían las decisiones de cola, etiquetas, ambientes y valoraciones locales. Sin conexión, quedan pendientes en esta cuenta hasta que vuelvas a tener internet.</Text>
+      <Text style={s.trackTitle}>{research}</Text>
+      <Text style={s.trackTitle}>Catálogo común</Text>
+      <Text style={s.hint}>{libraryStatus}</Text>
+      <Text style={s.hint}>Al conectar o volver, revisamos cambios en tu biblioteca. Con DQueue abierta, el servidor avisa cuando hay correcciones. Tus sensaciones se guardan solo en tu cuenta.</Text>
+      {button('Actualizar catálogo',phone.syncCatalog,{icon:'refresh-cw',disabled:busy})}
+      <Text style={s.hint}>Los audios, nombres de archivo y playlists de Spotify quedan fuera de los envíos. No se restauran archivos desde el servidor.</Text>
+    </View>}
+    {panel === 'spotify' && inApk && shelf}
+    {panel === 'spotify' && !inApk && <View style={s.box}>
+      <Text style={s.h2}>Biblioteca de Spotify</Text>
       {!connection?.enabled ? <Text style={s.secondary}>Configura Spotify según el README y abre la app web local.</Text>
         : !connection.connected ? button('Conectar Spotify', () => {
-          globalThis.location.assign(new URL('/api/spotify/connect', globalThis.location.href).href);
+          globalThis.location.assign(new URL(API + '/api/spotify/connect', globalThis.location.href).href);
         }, {primary:true}) : <>
-          {choices?.map(choice => <View key={choice.id}>{button(choice.name, () => void run(async () => {
-            await openPlaylist(await request<Playlist>(`/api/spotify/playlists/${choice.id}`));
-          }), {disabled:busy})}</View>)}
-          {button('Desconectar', () => void run(async () => {
+          {!inApk && selectedLocal && !selectedSpotify && button('Combinar con esta playlist',
+            () => setCombineSpotify(!combineSpotify), {icon:'plus',active:combineSpotify,disabled:busy})}
+          {button('Canciones que te gustan', () => void run(() => loadPlaylist('/api/spotify/saved', combineSpotify)),
+            {icon:'heart',disabled:busy})}
+          {choices?.map(choice => <View key={choice.id}>{button(choice.name, () =>
+            void run(() => loadPlaylist(`/api/spotify/playlists/${choice.id}`, combineSpotify, choice)),
+            {disabled:busy})}</View>)}
+          {!inApk && button('Desconectar', () => void run(async () => {
             if (selectedSpotify) await openPlaylist(await request<Playlist>('/api/demo'));
             await request('/api/spotify/disconnect', {});
             setConnection({enabled:true, connected:false}); setChoices(undefined);
           }), {disabled:busy})}
         </>}
     </View>}
+    {panel === 'catalog' && <CatalogPanel/>}
     {panel === 'credits' && <View style={s.box}>
       <Text style={s.trackTitle}>Kevin MacLeod · Incompetech</Text>
       <Text style={s.secondary}>Extractos de 32 s recortados y recodificados, CC BY 4.0</Text>
@@ -378,7 +1294,7 @@ export default function App() {
         {button('Licencia', () => void Linking.openURL('https://creativecommons.org/licenses/by/4.0/'))}
       </View>
     </View>}
-    {wide || !showQueue ? <View style={s.sectionHeading}>
+    {inApk && panel ? null : wide || !showQueue ? <View style={s.sectionHeading}>
       <Text accessibilityRole="header" style={s.h2}>Pistas</Text>
       <View style={s.search}><Feather name="search" size={17} color={muted} />
         <TextInput accessibilityLabel="Buscar pistas" value={search} onChangeText={setSearch}
@@ -387,27 +1303,87 @@ export default function App() {
     </View> : queuePanel}
   </View>;
 
-  const [showFeedback, setShowFeedback] = useState(false);
   const duration = status.duration || current?.seconds || 0;
   const progress = duration > 0 && loadedTrack.current === current?.id ?
     Math.min(100, Math.max(0, (status.currentTime / duration) * 100)) : 0;
 
+  function menuItem(title:string,icon:Icon,page:PhonePage) {
+    const active=panel===page;
+    return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{selected:active}}
+      onPress={()=>{home(); setPanel(page);}} style={({pressed})=>[s.menuItem,active && s.menuActive,pressed && s.pressed]}>
+      <Feather name={icon} color={active?aqua:muted} size={21}/>
+      <Text style={[s.menuText,active && s.activeText]}>{title}</Text>
+      {page==='sync' && pending>0 && <Text style={s.linkText}>{pending}</Text>}
+    </Pressable>;
+  }
+
   return <SafeAreaView style={s.safe}>
     <StatusBar style="light" />
-    <View style={s.top}>
-      <View style={s.brandMark}><Feather name="activity" size={21} color="#1b210b" /></View>
-      <Text style={s.brand}>DQueue</Text>
+    <View style={[s.top,compact && {paddingHorizontal:12,gap:6}]}>
+      {inApk && <Pressable nativeID="open-menu" accessibilityLabel="Abrir menú" accessibilityRole="button" disabled={busy}
+        accessibilityState={{expanded:drawer}} onPress={()=>setDrawer(true)} style={({pressed})=>[s.menuButton,pressed && s.pressed]}>
+        <Feather name="menu" size={24} color={ink}/>
+      </Pressable>}
+      <Pressable accessibilityRole="button" accessibilityLabel="DQueue, inicio" onPress={home}
+        disabled={busy} style={{flexDirection:'row',gap:7,alignItems:'center',minHeight:48}}>
+        <Image source={require('./assets/dqueue.png')} style={s.brandMark}/>
+        <Text style={[s.brand,compact && {fontSize:21}]}>DQueue</Text>
+      </Pressable>
       <View style={s.flex} />
-      {!wide && button(showQueue ? 'Ver playlist' : 'Ver cola', () => {
+      {session && (!inApk || !panel) && !selectedSpotify && button('Mi sesión', () => setShowSummary(true),
+        {icon:'bar-chart-2', iconOnly:compact, disabled:busy})}
+      {inApk && (session || panel !== 'phone') && button(panel ? 'Volver' : 'Biblioteca', () => {
+        if (panel === 'phone' && session) {setPanel(null);setMessage('');setNotice('');}
+        else home();
+      },{icon:panel ? 'arrow-left':'layers',iconOnly:true,disabled:busy})}
+      {!wide && (!inApk || (session && !panel)) && button(showQueue ? 'Ver playlist' : 'Ver cola', () => {
         setShowQueue(!showQueue); setPanel(null);
-      }, {icon:showQueue ? 'layers' : 'list'})}
+      }, {icon:showQueue ? 'layers' : 'list', iconOnly:inApk})}
     </View>
+    {drawer && <Modal transparent visible onRequestClose={()=>setDrawer(false)}>
+      <View style={s.drawerShade}>
+        <Pressable accessible={false} tabIndex={-1} style={StyleSheet.absoluteFill} onPress={()=>setDrawer(false)}/>
+        <View nativeID="phone-menu" style={s.drawer} accessibilityViewIsModal>
+          <View style={s.menuHead}>
+            <Image source={require('./assets/dqueue.png')} style={s.brandMark}/>
+            <Text style={[s.brand,s.flex]}>DQueue</Text>
+            <Pressable nativeID="close-menu" accessibilityLabel="Cerrar menú" accessibilityRole="button" style={s.menuButton} onPress={()=>setDrawer(false)}>
+              <Feather name="x" size={22} color={ink}/>
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={s.menuBody}>
+            {menuItem('Inicio','home','phone')}
+            {account && menuItem('Perfil','user','profile')}
+            {menuItem('Archivos locales','folder','files')}
+            <View style={s.divider}/>
+            {account && menuItem('Sincronización','cloud','sync')}
+            {account && menuItem('Medir cobertura','bar-chart-2','coverage')}
+            {menuItem('Actualizaciones','download-cloud','updates')}
+            {account && <Pressable accessibilityRole="button" style={s.menuItem}
+              accessibilityLabel={panel==='coverage'?'Repetir medición':'Actualizar biblioteca'}
+              onPress={()=>{setDrawer(false);refresh();}}>
+              <Feather name="refresh-cw" color={muted} size={20}/>
+              <Text style={s.menuText}>{panel==='coverage'?'Repetir medición':'Actualizar biblioteca'}</Text>
+            </Pressable>}
+          </ScrollView>
+          <Text style={[s.hint,s.menuVersion]}>DQueue · v{mobile.version}</Text>
+        </View>
+      </View>
+    </Modal>}
+    {opening && panel && <View style={[s.syncLine,{padding:14,backgroundColor:raised}]}>
+      <ActivityIndicator color={aqua}/><Text style={[s.trackTitle,s.flex]} accessibilityLiveRegion="polite">{opening}</Text>
+      {button('Cancelar',()=>reading.current?.abort(),{icon:'x',iconOnly:true})}
+    </View>}
     {message ? <Text accessibilityRole="alert" style={s.error}>{message}</Text> : null}
     {notice ? <Text accessibilityLiveRegion="polite" style={s.notice}>{notice}</Text> : null}
-    <View style={s.content}>
+    <View style={[s.content,inApk && {overflow:'hidden'}]}>
+      {inApk && (pull>0 || refreshing) && <RefreshBubble pull={pull} loading={refreshing}/>}
       {wide && library}
-      {loading ? <View style={s.loading}><ActivityIndicator color={accent} accessibilityLabel="Cargando playlist" /></View> :
-        <FlatList data={wide || !showQueue ? visible : []} keyExtractor={t => String(t.id)}
+      {inApk && panel ? <ScrollView key={panel} nativeID="phone-scroll" style={s.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={s.listCompact}>
+        {header}
+        {busy && !refreshing && <ActivityIndicator color={accent} accessibilityLabel="Cargando"/>}
+      </ScrollView> : loading ? <View style={s.loading}><ActivityIndicator color={accent} accessibilityLabel="Cargando playlist" /></View> :
+        <FlatList nativeID="phone-scroll" data={wide || !showQueue ? visible : []} keyExtractor={t => String(t.id)}
           keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
           ListEmptyComponent={wide || !showQueue ? <Text style={s.empty}>No hay pistas para mostrar</Text> : undefined}
           contentContainerStyle={[s.list, compact && s.listCompact]} style={s.flex}
@@ -423,7 +1399,14 @@ export default function App() {
                   : <Text style={s.index}>{String(item.id).padStart(2,'0')}</Text>}</View>
                 <View style={s.flex}>
                   <Text style={[s.trackTitle,active && s.activeText]} numberOfLines={1}>{item.title}</Text>
-                  <Text style={s.secondary} numberOfLines={1}>{item.artist}{done ? ' · Ya pasó' : ''}</Text>
+                  <Text style={s.secondary} numberOfLines={1}>{item.artist}
+                    {mixed ? (item.spotify_uri ? ' · Spotify' : ' · Local') : ''}{done ? ' · Ya pasó' : ''}</Text>
+                  {inApk && item.spotify_uri && <Text style={s.hint} numberOfLines={1}>
+                    {item.link==='labeled' ? engine.labelText(item) :
+                      item.link==='features' ? 'Datos acústicos · Sin etiquetas' :
+                      item.link==='missing' ? 'Sin ISRC · Por clasificar' :
+                      item.link==='unavailable' ? 'Catálogo no disponible' : 'Sin coincidencia · Por clasificar'}
+                  </Text>}
                 </View>
                 {!compact && item.tempo != null && <Text style={s.tempo}>{Math.round(item.tempo)} BPM</Text>}
               </Pressable>
@@ -435,7 +1418,7 @@ export default function App() {
       {wide && !loading && <FlatList data={[]} renderItem={() => null} style={s.sidebar}
         ListHeaderComponent={queuePanel} />}
     </View>
-    <View style={s.footer}>
+    {(!inApk || (session && !panel)) && <View style={s.footer}>
       <View style={[s.footerMain, compact && s.footerCompact]}>
         {current && !compact && thumbnail(48)}
         <View style={s.footerText}>
@@ -444,7 +1427,7 @@ export default function App() {
         </View>
         <View style={s.transport}>
           {current?.spotify_uri ? (connection?.connected ?
-            button('Reproducir en Spotify', sendSpotify, {icon:'play',primary:true,disabled:busy}) :
+            button('Reproducir en Spotify', play, {icon:'play',primary:true,disabled:busy,iconOnly:inApk}) :
             button('Abrir en Spotify', () => void Linking.openURL(`https://open.spotify.com/track/${current.spotify_uri!.slice(14)}`), {icon:'external-link'}))
             : button(complete ? 'Otra pasada' : status.playing ? 'Pausar' : 'Reproducir', play,
               {icon:complete ? 'repeat' : status.playing ? 'pause' : 'play',iconOnly:true,primary:true,
@@ -462,38 +1445,164 @@ export default function App() {
         {[['seguir','Seguir'], ['calma','Más calma'], ['energia','Más energía']].map(([id,label]) =>
           <View key={id}>{button(label, () => void act('direction', {direction:id}),
             {active:session?.direction===id, disabled:busy})}</View>)}
+        {button('Similares', () => setShowGraph(true), {icon:'share-2',disabled:busy})}
         {!selectedSpotify && button('Valorar', () => setShowFeedback(!showFeedback),
           {active:showFeedback,icon:'message-circle',disabled:busy})}
+      </View>}
+      {current?.spotify_uri && connection?.connected
+        && (!mixed || spotifySelection.current === `${session?.id}:${current.id}`) && <View style={s.footerOptions}>
+        <Text style={s.deviceLabel}>Spotify</Text>
+        {!mixed && button('Anterior en Spotify', () => remote('previous'), {icon:'skip-back',iconOnly:true,disabled:busy})}
+        {button('Pausar Spotify', () => remote('pause'), {icon:'pause',iconOnly:true,disabled:busy})}
+        {button('Reanudar Spotify', () => remote('resume'), {icon:'play',iconOnly:true,disabled:busy})}
+        {!mixed && button('Siguiente en Spotify', () => remote('next'), {icon:'skip-forward',iconOnly:true,disabled:busy})}
+        {!mixed && button('Encolar selección en Spotify', () => remote('queue'), {icon:'plus',disabled:busy,iconOnly:inApk})}
       </View>}
       {current && !selectedSpotify && showFeedback && <View style={s.footerOptions}>
         {button('Me gusta la pista', () => rate('song','like'), {disabled:busy})}
         {button('Encajó', () => rate('placement','like'), {disabled:busy || !session?.history.length})}
         {button('No encajó', () => rate('placement','dislike'), {disabled:busy || !session?.history.length})}
       </View>}
-    </View>
+    </View>}
+    {showSummary && session && !selectedSpotify &&
+      <SessionSheet key={session.id + ':' + session.pass_number} session={session}
+        close={() => setShowSummary(false)} saved={(next) => {
+          if (next) persist(next);
+          setShowSummary(false);
+          setNotice('Valoración de la pasada guardada.');
+        }}/>}
+    {current && showGraph && <Modal transparent animationType="fade" onRequestClose={() => setShowGraph(false)}>
+      <View style={s.shade}>
+        <View style={s.sheet}>
+          <View style={s.titleRow}>
+            <Text accessibilityRole="header" style={s.h2}>Similares en tu playlist</Text>
+            {button('Cerrar', () => setShowGraph(false), {icon:'x',iconOnly:true})}
+          </View>
+          <ScrollView contentContainerStyle={s.sheetBody}>
+            <View style={s.nowCard}>
+              <Feather name="activity" size={24} color={accent}/>
+              <View style={s.flex}>
+                <Text style={[s.trackTitle,s.activeText]}>{current.title}</Text>
+                <Text style={s.secondary}>{current.artist}</Text>
+                {inApk && current.spotify_uri && <>
+                  <Text style={s.secondary}>{engine.labelText(current) || 'Pendiente de clasificación'}</Text>
+                  {current.recording_id && <Text style={s.hint}>ISRC · {current.recording_id}</Text>}
+                  {current.tempo!=null && <Text style={s.hint}>Tempo · {current.tempo} BPM</Text>}
+                  {button('Abrir en Spotify',()=>location.assign('https://open.spotify.com/track/'+current.spotify_uri!.slice(14)),{icon:'external-link'})}
+                </>}
+                {Boolean(current.styles?.length) && <Text style={s.secondary}>{current.styles?.slice(0, 3).join(' · ')}</Text>}
+              </View>
+            </View>
+            {message ? <Text accessibilityRole="alert" style={s.error}>{message}</Text> : null}
+            {inApk && account && current.privateKey &&
+              <FeelingEditor key={current.privateKey+'-'+current.emotion?.count} track={current} save={saveFeeling} busy={busy}/>}
+            {graphError ? <Text style={s.secondary}>{graphError}</Text> :
+              graph?.occurrence_id !== current.id ? <ActivityIndicator color={accent}/> : <>
+              {!selectedSpotify && <>
+                <Text style={s.trackTitle}>¿Cómo la sientes?</Text>
+                <View style={s.footerOptions}>
+                  {[['calma','Tranquila'],['energia','Intensa'],['auto','Automática']].map(([id,text]) =>
+                    <View key={id}>{button(text, () => void act('label', {id:current.id,energy:id}),
+                      {active:(graph.energy_label ?? 'auto') === id, disabled:busy})}</View>)}
+                </View>
+                <Text accessibilityLiveRegion="polite" style={s.secondary}>
+                  {graph.energy_label ? 'Etiqueta personal guardada. Automática la quita.' :
+                    graph.energy_estimate == null ? 'Sin datos suficientes para estimar la intensidad.' :
+                    graph.energy_estimate > 0.1 ? 'Estimación automática · Intensa' :
+                    graph.energy_estimate < -0.1 ? 'Estimación automática · Tranquila' :
+                    'Estimación automática · Intermedia'}
+                </Text>
+                <Text style={s.trackTitle}>Mis ambientes</Text>
+                <Text style={s.hint}>Separa con comas las situaciones en que te encaja. Deja el campo vacío para borrar.</Text>
+                <TextInput accessibilityLabel="Mis ambientes" style={s.input}
+                  placeholder="Fiesta latina, noche con amigos" placeholderTextColor={muted}
+                  value={ambienceDraft} onChangeText={setAmbienceDraft} editable={!busy} maxLength={610} />
+                {button('Guardar ambientes', () => void act('ambience', {
+                  id: current.id, ambiences: ambienceDraft.split(',').map(v => v.trim()).filter(Boolean),
+                }), {icon:'check', disabled:busy || ambienceDraft === graph.ambiences.join(', ')})}
+              </>}
+              <Text style={s.trackTitle}>Cercanía musical</Text>
+              <View>
+                {graph.neighbors.length === 0 && <Text style={s.secondary}>No hay otras pistas con datos comparables.</Text>}
+                {graph.neighbors.map(({id,distance},index) => <View key={id} style={s.queueRow}>
+                  <Text style={s.index}>{index+1}</Text>
+                  <View style={s.flex}>
+                    <Text numberOfLines={1} style={s.trackTitle}>{byId.get(id)?.title}</Text>
+                    <Text numberOfLines={1} style={s.secondary}>{byId.get(id)?.artist}</Text>
+                  </View>
+                  <View style={s.meter}>
+                    <View style={[s.progress,{width:`${100*(1-distance)}%`}]}/>
+                  </View>
+                </View>)}
+              </View>
+              {!selectedSpotify && !inApk && <>
+                {button(usePeriod ? 'Desactivar franja horaria' : 'Usar franja horaria', () => {
+                  if (Platform.OS === 'web') globalThis.localStorage?.setItem(PERIOD_KEY, usePeriod ? 'no' : 'yes');
+                  setUsePeriod(!usePeriod);
+                },{icon:'clock',active:usePeriod})}
+                <Text style={s.hint}>Opcional. DQueue puede guardar la franja local del dispositivo junto a cada escucha independiente y ajustar «Seguir» según tus elecciones. Al apagarla deja de usarla y de registrar franjas nuevas.</Text>
+              </>}
+            </>}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>}
   </SafeAreaView>;
 }
 
 const s = StyleSheet.create({
+  refreshBubble:{position:'absolute',zIndex:10,left:'50%',marginLeft:-23,width:46,height:46,borderRadius:23,
+    backgroundColor:raised,borderWidth:1,borderColor:line,alignItems:'center',justifyContent:'center'},
+  drawerShade:{flex:1,backgroundColor:'rgba(3,4,13,.7)'},
+  drawer:{width:'86%',maxWidth:340,height:'100%',backgroundColor:surface,borderTopRightRadius:24,borderBottomRightRadius:24,
+    borderWidth:1,borderColor:line,paddingVertical:12},
+  menuHead:{flexDirection:'row',alignItems:'center',gap:10,paddingLeft:20,paddingRight:10,marginBottom:12},
+  menuButton:{width:48,height:48,alignItems:'center',justifyContent:'center'},
+  menuBody:{paddingHorizontal:12,gap:4},
+  menuItem:{flexDirection:'row',alignItems:'center',minHeight:54,gap:16,paddingVertical:10,paddingHorizontal:16,borderRadius:22},
+  menuText:{flex:1,color:ink,fontSize:16,fontWeight:'600'},
+  menuActive:{backgroundColor:raised},
+  divider:{height:1,backgroundColor:line,marginHorizontal:14,marginVertical:10},
+  menuVersion:{paddingHorizontal:28,paddingVertical:14},
+  syncLine:{flexDirection:'row',alignItems:'center',gap:9,minHeight:28,paddingHorizontal:2},
+  playHero:{borderRadius:24,overflow:'hidden',backgroundColor:'#11255c',minHeight:188,justifyContent:'center'},
+  paper:{position:'absolute',right:0,top:0,height:'100%',width:'41%',borderTopLeftRadius:96,borderBottomLeftRadius:96},
+  heroCopy:{paddingLeft:20,paddingVertical:20,gap:8,alignItems:'flex-start'},
+  kicker:{fontSize:10,fontWeight:'800',letterSpacing:1.3,color:aqua},
+  playHeading:{fontSize:32,lineHeight:38,fontWeight:'800',letterSpacing:-1.4,color:ink,marginBottom:4},
+  songsLink:{minHeight:48,flexDirection:'row',gap:5,alignItems:'center',paddingHorizontal:3},
+  linkText:{fontSize:13,fontWeight:'700',color:aqua},
+  musicRow:{flexDirection:'row',alignItems:'center',gap:12,borderBottomWidth:1,borderBottomColor:line},
+  openMusic:{flexDirection:'row',alignItems:'center',gap:14,flex:1,minWidth:0,paddingVertical:10},
+  musicTitle:{color:ink,fontSize:16,fontWeight:'700'},
+  record:{height:46,width:46,borderRadius:23,overflow:'hidden',alignItems:'center',justifyContent:'center'},
+  spindle:{height:10,width:10,borderRadius:6,position:'absolute',backgroundColor:surface,borderWidth:2,borderColor:'#daeaff'},
+  playRound:{height:44,width:44,borderRadius:22,backgroundColor:'#1a233e',alignItems:'center',justifyContent:'center'},
   safe:{flex:1,backgroundColor:surface},
+  shade:{flex:1,backgroundColor:'rgba(4,4,10,0.78)',alignItems:'center',justifyContent:'center',padding:16},
+  sheet:{width:'100%',maxWidth:464,maxHeight:'92%',padding:18,borderRadius:20,borderWidth:1,borderColor:line,backgroundColor:surface},
+  sheetBody:{gap:12,paddingBottom:6},
+  meter:{height:5,width:'23%',borderRadius:4,backgroundColor:line,overflow:'hidden'},
+  deviceLabel:{alignSelf:'center',color:accent,fontWeight:'700',fontSize:12},
+  hint:{fontSize:13,color:muted,lineHeight:19},
   flex:{flex:1,minWidth:0},
   top:{paddingHorizontal:24,minHeight:64,paddingVertical:8,flexDirection:'row',alignItems:'center',gap:10,
     borderBottomWidth:1,borderColor:line},
-  brandMark:{width:32,height:32,borderRadius:8,alignItems:'center',justifyContent:'center',backgroundColor:accent},
+  brandMark:{width:38,height:38,borderRadius:11},
   brand:{fontSize:25,fontWeight:'800',letterSpacing:-.8,color:ink},
   content:{flex:1,minHeight:0,flexDirection:'row'},
   loading:{flex:1,alignItems:'center',justifyContent:'center'},
   list:{paddingHorizontal:24,paddingBottom:24},
   listCompact:{paddingHorizontal:16},
-  library:{width:198,padding:16,backgroundColor:'#161620',borderRightWidth:1,borderColor:line},
+  library:{width:198,padding:16,backgroundColor:'#0d132b',borderRightWidth:1,borderColor:line},
   libraryHeading:{flexDirection:'row',alignItems:'center',gap:12,marginBottom:20},
   libraryTitle:{color:ink,fontSize:16,fontWeight:'700'},
   librarySelection:{flexDirection:'row',alignItems:'center',gap:8,padding:8,borderRadius:10,backgroundColor:raised},
   libraryActions:{gap:4,marginTop:16},
   libraryBottom:{marginTop:'auto'},
-  sidebar:{width:284,flexGrow:0,borderLeftWidth:1,borderColor:line,backgroundColor:'#161620'},
-  intro:{paddingTop:20,paddingBottom:8,gap:12},
-  hero:{minHeight:250,flexDirection:'row',backgroundColor:'#312f73',overflow:'hidden',borderRadius:18},
+  sidebar:{width:284,flexGrow:0,borderLeftWidth:1,borderColor:line,backgroundColor:'#0d132b'},
+  intro:{paddingTop:16,paddingBottom:26,gap:12},
+  hero:{minHeight:250,flexDirection:'row',backgroundColor:'#11255c',overflow:'hidden',borderRadius:18},
   heroCompact:{minHeight:204,borderRadius:14},
   heroText:{flex:1,minWidth:0,alignItems:'flex-start',justifyContent:'center',padding:24,gap:8,zIndex:1},
   heroImage:{width:'36%',height:'100%',position:'absolute',right:0,top:0},
@@ -515,29 +1624,29 @@ const s = StyleSheet.create({
   searchInput:{minHeight:42,width:150,color:ink,fontSize:13},
   button:{minHeight:40,justifyContent:'center',alignItems:'center',paddingHorizontal:12,paddingVertical:7,
     borderRadius:8,flexDirection:'row',gap:8,backgroundColor:raised},
-  iconButton:{width:40,paddingHorizontal:0},
+  iconButton:{width:inApk?48:40,minHeight:inApk?48:40,paddingHorizontal:0},
   primary:{backgroundColor:accent,borderRadius:20},
   pressed:{opacity:.76},
-  hover:{backgroundColor:'#292839'},
-  selected:{backgroundColor:'#383749'},
+  hover:{backgroundColor:'#182d54'},
+  selected:{backgroundColor:'#1e4984'},
   disabled:{opacity:.42},
   buttonLabel:{fontSize:13,fontWeight:'600',color:ink},
-  darkText:{color:'#1c230b'},
-  row:{minHeight:56,flexDirection:'row',alignItems:'center',gap:8,borderBottomWidth:1,borderColor:'#272635',
+  darkText:{color:'#170d11'},
+  row:{minHeight:56,flexDirection:'row',alignItems:'center',gap:8,borderBottomWidth:1,borderColor:'#1d2944',
     paddingRight:4,borderRadius:8},
-  rowActive:{backgroundColor:'#292839'},
+  rowActive:{backgroundColor:'#182d54'},
   trackAction:{flex:1,minWidth:0,flexDirection:'row',alignItems:'center',gap:10,minHeight:56,paddingVertical:6,
     paddingHorizontal:8,borderRadius:8},
   trackIndex:{width:28,alignItems:'center'},
   index:{color:quiet,fontSize:12,fontWeight:'600',fontVariant:['tabular-nums']},
   tempo:{color:muted,fontSize:12,fontVariant:['tabular-nums']},
   trackTitle:{fontSize:14,color:ink,fontWeight:'600'},
-  activeText:{color:accent},
+  activeText:{color:aqua},
   secondary:{fontSize:12,color:muted,marginTop:3},
   queuePanel:{padding:16},
   queueHeading:{color:ink,fontSize:14,fontWeight:'700',marginTop:20,marginBottom:8},
   queueRow:{borderTopWidth:1,borderColor:line,flexDirection:'row',alignItems:'center',paddingVertical:10,gap:12},
-  thumb:{borderRadius:8,overflow:'hidden',backgroundColor:'#312f73'},
+  thumb:{borderRadius:8,overflow:'hidden',backgroundColor:'#11255c'},
   thumbActive:{borderColor:accent,borderWidth:1},
   thumbImage:{width:'100%',height:'100%'},
   nowCard:{padding:10,backgroundColor:raised,borderRadius:10,flexDirection:'row',gap:10,alignItems:'center',marginTop:16},

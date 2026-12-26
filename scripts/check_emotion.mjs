@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import {baseline, personalize, accumulate, affectDistance} from '../client/emotion.ts';
+
+const original = baseline({tags:['mood_happy'],valence:.8,arousal:.6});
+const neutral = baseline({tags:['mood_electronic']});
+assert.equal(neutral.valence,undefined);
+assert.equal(neutral.arousal,undefined);
+assert.equal(personalize(original).mine,original);
+assert.ok(baseline({tags:['mood_relaxed']}).arousal<baseline({tags:['mood_party']}).arousal);
+assert.ok(baseline({tags:[],scores:{happy:.9,sad:.55}}).valence>.5);
+const vote={valence:0,arousal:4,tags:['sad']};
+const one=accumulate(undefined,vote);
+const first=personalize(original,one);
+assert.equal(first.mine.valence,.4);
+assert.equal(first.mine.arousal,.8);
+assert.equal(original.scores.sad,undefined);
+assert.equal(first.mine.scores.sad,.625);
+const next=personalize(original,accumulate(one,vote));
+assert.ok(next.mine.valence < first.mine.valence && next.mine.arousal > first.mine.arousal);
+assert.equal(personalize(original,accumulate(one,{reset:true})).mine,original);
+assert.equal(personalize({...original,valence:.6},one).mine.valence,.3);
+assert.ok(affectDistance(original,original)<affectDistance(original,next.mine));
+assert.ok(affectDistance(next.mine,next.mine)<affectDistance(next.mine,original));
+assert.equal(affectDistance(neutral,original),undefined);
+console.log('Independent baseline, cold start, posterior, similarity, rebasing and reset OK');

@@ -1,0 +1,461 @@
+import type {Session,Track,PassReview} from './App';
+import {accumulate,personalize,type Choice,type Evidence,type Observation} from './emotion';
+import {create,uid,coverage,validatePatch,type Catalog,type Gap,fingerprints} from './phoneQueue';
+
+import * as mobile from './androidSpotify';
+
+let guestFiles:Blob[]=[];
+let guestState:Session|undefined;
+let boundOwner:string|undefined;
+let database: Promise<IDBDatabase> | undefined;
+function db() {
+  const owner=mobile.identity()?.owner;
+  if (!owner || (boundOwner && boundOwner!==owner)) throw new Error('Cuenta incorrecta.');
+  boundOwner=owner;
+  if (!database) database = new Promise<IDBDatabase>((resolve,reject) => {
+    const req = indexedDB.open('dqueue-spotify-'+owner,5);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains('answers')) req.result.createObjectStore('answers',{autoIncrement:true});
+      for (const name of ['state','audio','events','shared-catalog','shared-outbox','personal','spotify-cache']) {
+        if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return database;
+}
+
+function done(tx:IDBTransaction) {
+  return new Promise<void>((resolve,reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(new Error('No se pudo guardar en el teléfono. Comprueba el espacio disponible.'));
+  });
+}
+
+function read<T>(req: IDBRequest<T>) {
+  return new Promise<T>((resolve,reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+const cacheName='spotify-cache';
+export async function cached<T>(key:string):Promise<T|undefined> {
+  const store=await db();
+  const entry=await read(store.transaction(cacheName).objectStore(cacheName).get(key));
+  if (entry && entry.until>Date.now()) return entry.value;
+}
+
+export async function cache(key:string,value:unknown) {
+  const store=await db();
+  const tx=store.transaction(cacheName,'readwrite');
+  if (value==null) tx.objectStore(cacheName).delete(key);
+  else tx.objectStore(cacheName).put({until:Date.now()+12*3600000,value},key);
+  await done(tx);
+}
+
+export async function pruneCache(ids?:Set<string>) {
+  const tx=(await db()).transaction(cacheName,'readwrite');
+  const store=tx.objectStore(cacheName);
+  if (!ids) store.clear();
+  else {
+    const cursor=store.openCursor();
+    cursor.onsuccess=()=>{
+      const row=cursor.result;
+      if (!row) return;
+      if (row.value.until<=Date.now() || !ids.has(String(row.key))) row.delete();
+      row.continue();
+    };
+  }
+  await done(tx);
+}
+
+export type Counts={total:number;acoustic:number;labels:number;full:number;duplicates:number;
+  skipped:number;lists:number;read:number;complete:boolean;measured:number};
+export async function saveCounts(summary:Counts) {
+  const tx=(await db()).transaction('state','readwrite');
+  tx.objectStore('state').put(summary,summary.complete?'complete-counts':'partial-counts');
+  await done(tx);
+  syncCatalog();
+}
+
+export async function missingSince():Promise<Map<string,number>> {
+  const result = await read<Map<string,number>|undefined>(
+    (await db()).transaction('state').objectStore('state').get('coverage-missing'));
+  return result ?? new Map();
+}
+
+export async function rememberMissing(times:Map<string,number>) {
+  const tx = (await db()).transaction('state','readwrite');
+  tx.objectStore('state').put(times,'coverage-missing');
+  await done(tx);
+}
+
+async function pendingEvidence(store:IDBDatabase) {
+  const tx=store.transaction(['personal','answers']);
+  const [saved,pending]=await Promise.all([read(tx.objectStore('personal').getAll()),
+    read<Observation[]>(tx.objectStore('answers').getAll())]);
+  const map=new Map<string,Evidence>(saved.map(row=>[row.key,row.stats]));
+  for (const vote of pending) {
+    const value=accumulate(map.get(vote.key),vote);
+    if (value) map.set(vote.key,value); else map.delete(vote.key);
+  }
+  return map;
+}
+
+export async function rememberFeeling(key:string,choice:Choice) {
+  const store=await db();
+  const tx=store.transaction('answers','readwrite');
+  tx.objectStore('answers').add({id:uid(),key,...choice});
+  await done(tx);
+  syncCatalog();
+  return (await pendingEvidence(store)).get(key);
+}
+
+async function syncFeelings(store:IDBDatabase,owner:string,current:()=>boolean,changed:()=>void) {
+  while (current()) {
+    const tx=store.transaction(['state','answers']);
+    const [cursor,keys,votes]=await Promise.all([read(tx.objectStore('state').get('private-revision')),
+      read(tx.objectStore('answers').getAllKeys(undefined,100)),read<Observation[]>(tx.objectStore('answers').getAll(undefined,100))]);
+    let after=cursor ?? 0, sending=votes;
+    const changes=new Map<string,Evidence|null>();
+    while (current()) {
+      const reply=await mobile.feelings(owner,after,sending);
+      if (!current()) return;
+      if (!Array.isArray(reply?.accepted) || reply.accepted.length!==sending.length ||
+          !sending.every((v,i)=>reply.accepted[i]===v.id) || !Array.isArray(reply.changes) ||
+          typeof reply.more!=='boolean' || (reply.more && !reply.changes.length)) throw new Error();
+      for (const {key,version,stats} of reply.changes) {
+        if (!/^[0-9a-f]{64}$/.test(key) || !Number.isSafeInteger(version) || version<=after ||
+          (stats!==null && (!Number.isSafeInteger(stats.n) || stats.n<1 || !stats.tags ||
+            ![stats.valence,stats.arousal].every(v=>Number.isSafeInteger(v) && v>=0 && v<=4*stats.n)))) throw new Error();
+        after=version;
+        changes.set(key,stats);
+      }
+      if (!reply.more) break;
+      sending=[];
+    }
+    if (!current()) return;
+    if (votes.length || changes.size) {
+      const write=store.transaction(['state','answers','personal'],'readwrite');
+      for (const [key,stats] of changes) {
+        if (stats) write.objectStore('personal').put({key,stats},key);
+        else write.objectStore('personal').delete(key);
+      }
+      for (const key of keys) write.objectStore('answers').delete(key);
+      write.objectStore('state').put(after,'private-revision');
+      await done(write);
+      if (current()) changed();
+    }
+    if (votes.length<100) return;
+  }
+}
+
+export async function catalog():Promise<Catalog> {
+  const owner=mobile.identity()?.owner;
+  if (!owner) throw new Error('Inicia sesión.');
+  const store=await db();
+  const rows=await read(store.transaction('shared-catalog').objectStore('shared-catalog').getAll());
+  return {owner,personal:await pendingEvidence(store),patches:new Map(rows.map(r=>[r.key,r.values]))};
+}
+
+export async function nextScan():Promise<number> {
+  return (await read((await db()).transaction('state').objectStore('state').get('next-scan'))) ?? 0;
+}
+
+export async function planScan(time:number) {
+  const tx=(await db()).transaction('state','readwrite');
+  tx.objectStore('state').put(time,'next-scan');
+  await done(tx);
+}
+
+let wakeResearch:(()=>void)|undefined;
+export function syncCatalog() { wakeResearch?.(); }
+export function refreshSync() { syncCatalog(); schedule(50); }
+
+export async function queueResearch(gaps:Gap[]) {
+  if (!gaps.length) return;
+  const tx=(await db()).transaction(['state','shared-outbox'],'readwrite');
+  const state=tx.objectStore('state');
+  const known:Map<string,number>=(await read(state.get('shared-known'))) ?? new Map();
+  let added=false;
+  for (const gap of gaps) {
+    const mask=(known.get(gap.key) ?? 0) | gap.missing;
+    if (known.get(gap.key)===mask) continue;
+    tx.objectStore('shared-outbox').put({...gap,missing:mask},gap.key);
+    known.set(gap.key,mask);
+    added=true;
+  }
+  if (added) state.put(known,'shared-known');
+  await done(tx);
+  if (added) syncCatalog();
+}
+
+export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
+  const owner=mobile.identity()!.owner;
+  let timer:ReturnType<typeof setTimeout>, active=true, running=false, again=false, backoff=3000;
+  const current=()=>active && mobile.identity()?.owner===owner;
+  function schedule(wait:number) {
+    clearTimeout(timer);
+    if (current()) timer=setTimeout(refresh,wait);
+  }
+  function wake() { if (running) again=true; else schedule(50); }
+  async function refresh() {
+    if (!current() || running) return;
+    running=true;
+    let wait=6*3600000;
+    try {
+      const store=await db();
+      if (!navigator.onLine) { notify('Sin conexión · catálogo guardado'); return; }
+      let failed=false;
+      for (const name of ['complete-counts','partial-counts']) {
+        try {
+          const counts=await read<Counts|undefined>(store.transaction('state').objectStore('state').get(name));
+          if (!counts || !current()) continue;
+          const after=await read(store.transaction('state').objectStore('state').get('private-revision'));
+          await mobile.feelings(owner,after ?? 0,[],counts);
+          if (!current()) return;
+          const tx=store.transaction('state','readwrite');
+          const state=tx.objectStore('state');
+          const pending=state.get(name);
+          pending.onsuccess=()=>{if(pending.result?.measured===counts.measured) state.delete(name);};
+          await done(tx);
+        } catch {failed=true;}
+      }
+      try { await syncFeelings(store,owner,current,changed); } catch { failed=true; }
+      while (current()) {
+        const tx=store.transaction(['state','shared-outbox']);
+        const [cursor,gaps]=await Promise.all([read(tx.objectStore('state').get('emotion-revision')),
+          read<Gap[]>(tx.objectStore('shared-outbox').getAll(undefined,1000))]);
+        if (gaps.length) notify('Enviando pendientes…');
+        let after=cursor ?? 0;
+        const reply=await mobile.research(owner,after,gaps);
+        if (!current()) return;
+        if (reply?.accepted!==gaps.length || !Array.isArray(reply.changes) || reply.changes.length>500 ||
+            typeof reply.more!=='boolean' || (reply.more && !reply.changes.length)) throw new Error();
+        for (const change of reply.changes) {
+          if (!Number.isSafeInteger(change.revision) || change.revision<=after ||
+              !/^[0-9a-f]{64}$/.test(change.key) || !validatePatch(change.values)) throw new Error();
+          after=change.revision;
+        }
+        if (gaps.length || reply.changes.length) {
+          const write=store.transaction(['state','shared-catalog','shared-outbox'],'readwrite');
+          for (const change of reply.changes) {
+            if (Object.keys(change.values).length) write.objectStore('shared-catalog').put(change,change.key);
+            else write.objectStore('shared-catalog').delete(change.key);
+          }
+          const outbox=write.objectStore('shared-outbox');
+          for (const gap of gaps) {
+            const check=outbox.get(gap.key);
+            check.onsuccess=()=>{ if (check.result?.missing===gap.missing) outbox.delete(gap.key); };
+          }
+          write.objectStore('state').put(after,'emotion-revision');
+          await done(write);
+          if (current() && reply.changes.length) changed();
+        }
+        if (!reply.more && gaps.length<1000) {
+          if (failed) throw new Error();
+          backoff=3000;
+          notify('Catálogo al día · revisión '+after);
+          break;
+        }
+      }
+    } catch {
+      if (current()) notify('Catálogo pendiente · reintento automático');
+      wait=backoff; backoff=Math.min(backoff*2,300000);
+    } finally {
+      running=false;
+      schedule(again ? 100 : wait);
+      again=false;
+    }
+  }
+  wakeResearch=wake;
+  const unsubscribe=mobile.subscribe(owner,wake);
+  window.addEventListener('online',wake);
+  document.addEventListener('visibilitychange',wake);
+  wake();
+  return ()=>{
+    active=false; clearTimeout(timer); wakeResearch=undefined; unsubscribe();
+    window.removeEventListener('online',wake);
+    document.removeEventListener('visibilitychange',wake);
+  };
+}
+
+export async function resume(): Promise<Session|undefined> {
+  if (!mobile.identity()) return guestState;
+  const store=await db();
+  const saved=await read<Session|undefined>(store.transaction('state').objectStore('state').get('local'));
+  if (saved) {
+    const stats=await pendingEvidence(store);
+    const keys=await fingerprints(saved.tracks.filter(t=>!t.privateKey).map(t=>saved.id+'-'+t.id),undefined,mobile.identity()!.owner);
+    for (const t of saved.tracks) {
+      t.privateKey ??= keys.get(saved.id+'-'+t.id);
+      t.emotion=personalize(t.localEnergy==null ? {} : {arousal:(t.localEnergy+1)/2},stats.get(t.privateKey!));
+    }
+  }
+  return saved;
+}
+
+export async function audioUrl(id:number) {
+  const blob = !mobile.identity() ? guestFiles[id-1] : await read((await db()).transaction('audio').objectStore('audio').get(id));
+  if (!blob) throw new Error('Vuelve a importar los archivos para escuchar esta pista.');
+  return URL.createObjectURL(blob);
+}
+
+async function measure(file:File):Promise<Partial<Track>> {
+  if (file.size > 32*1024*1024) return {};
+  try {
+    const samples = await new OfflineAudioContext(1,1,8000).decodeAudioData(await file.arrayBuffer());
+    const data = samples.getChannelData(0);
+    let total = 0, last = 0, peaks = 0;
+    for (let i=0;i<data.length;i+=400) {
+      let sum = 0;
+      for (let j=i;j<Math.min(i+400,data.length);j++) sum += data[j]*data[j];
+      const level = Math.sqrt(sum/400);
+      if (level > 0.025 && level > last*1.6) peaks++;
+      total += sum;
+      last = level;
+    }
+    const loudness = Math.max(-80,10*Math.log10(total/data.length));
+    const onset_rate = peaks/samples.duration;
+    const strength = 0.7*Math.max(-1,Math.min(1,(loudness+20)/14)) + 0.3*(Math.min(1,onset_rate/5)*2-1);
+    return {seconds:samples.duration,loudness,onset_rate,localEnergy:strength};
+  } catch { return {}; }
+}
+
+export async function importFiles(files:File[], progress:(n:number)=>void) {
+  if (!files.length || files.length>10000) throw new Error('Elige entre 1 y 10 000 archivos de audio.');
+  const tracks: Omit<Track,'id'>[] = [];
+  const blobs: Blob[] = [];
+  for (const file of files) {
+    progress(tracks.length+1);
+    if (!file.size || !/\.(mp3|flac|m4a|aac|wav|ogg|opus|webm)$/i.test(file.name)) continue;
+    const meta = await measure(file);
+    if (!meta.seconds && !document.createElement('audio').canPlayType(file.type)) continue;
+    tracks.push({title:file.name.replace(/\.[^.]+$/,''),artist:'En el teléfono', tags:[], tempo:null,
+      loudness:null, audio_url:'phone:'+tracks.length,spotify_uri:null,source_url:null,license:null,
+      seconds:null, ...meta});
+    blobs.push(new Blob([file],{type:file.type}));
+  }
+  if (!tracks.length) throw new Error('Elige archivos de audio compatibles con tu teléfono.');
+  const session = await create({title:'Mi música',tracks});
+  if (!mobile.identity()) {
+    guestFiles=blobs;
+    guestState=session;
+    return session;
+  }
+  const owner=mobile.identity()!.owner;
+  const keys=await fingerprints(session.tracks.map(t=>session.id+'-'+t.id),undefined,owner);
+  for (const track of session.tracks) {
+    track.privateKey=keys.get(session.id+'-'+track.id);
+    track.emotion=personalize(track.localEnergy==null ? {} : {arousal:(track.localEnergy+1)/2});
+  }
+  const tx = (await db()).transaction(['state','audio'],'readwrite');
+  const audio = tx.objectStore('audio');
+  audio.clear();
+  blobs.forEach((blob,i) => audio.put(blob,i+1));
+  tx.objectStore('state').put(session,'local');
+  await done(tx);
+  return session;
+}
+
+export async function clearFiles() {
+  if (!mobile.identity()) {guestFiles=[];guestState=undefined;return;}
+  const tx = (await db()).transaction(['state','audio'],'readwrite');
+  tx.objectStore('audio').clear();
+  tx.objectStore('state').delete('local');
+  await done(tx);
+}
+
+export async function save(s:Session, kind:string, target?:number, rating?:string, review?:PassReview) {
+  if (s.tracks.some(t=>t.spotify_uri)) return;
+  if (!mobile.identity()) {guestState=s;return;}
+  const id = uid();
+  const track = s.tracks[(target ?? 0)-1];
+  const event = {id,session:s.id,pass_number:s.pass_number,revision:s.revision,kind,
+    track:target, current:s.current_id,direction:s.direction,rating,
+    energy:kind === 'label' ? track.label ?? 'auto' : undefined,
+    ambiences:kind === 'ambience' ? track.ambiences : undefined,
+    satisfaction:review?.satisfaction,effort:review?.effort,corrections:review?.corrections,
+    automatic:s.automatic ?? 0};
+  const tx = (await db()).transaction(['state','events'],'readwrite');
+  tx.objectStore('state').put(s,'local');
+  tx.objectStore('events').add(event,id);
+  await done(tx);
+  schedule();
+}
+
+export function summary(s:Session) {
+  const count = (action:string) => s.history.filter(h=>h.action===action).length;
+  return {coverage:coverage(s),reviews:s.reviews ?? [],current:{pass_number:s.pass_number,
+    selections:s.history.length+Number(!!s.current_id),automatic:s.automatic ?? 0,
+    skipped:count('skipped'),redirected:count('redirected')}};
+}
+
+export async function pending() {
+  if (!mobile.identity()) return 0;
+  return read((await db()).transaction('events').objectStore('events').count());
+}
+
+let timer:ReturnType<typeof setTimeout>|undefined;
+let syncing = false;
+let queued = false;
+let delay = 3000;
+let onChange:((count:number, status:string)=>void)|undefined;
+
+function schedule(wait=800) {
+  if (!onChange || !mobile.identity()) return;
+  if (timer) clearTimeout(timer);
+  timer=setTimeout(flush, wait);
+}
+
+async function flush() {
+  const owner=mobile.identity()?.owner;
+  if (!owner || !onChange) return;
+  if (syncing) { queued=true; return; }
+  syncing=true;
+  try {
+    const store=await db();
+    while (mobile.identity()?.owner===owner) {
+      const events=await read(store.transaction('events').objectStore('events').getAll(undefined,100));
+      if (!events.length) {
+        delay=3000;
+        onChange?.(0,'Al día');
+        return;
+      }
+      onChange?.(await pending(),navigator.onLine ? 'Sincronizando…' : 'Sin conexión');
+      if (!navigator.onLine) return;
+      const result=await mobile.upload(owner,events);
+      if (!onChange || mobile.identity()?.owner!==owner) return;
+      if (!Array.isArray(result?.accepted) || !events.every(e=>result.accepted.includes(e.id)))
+        throw new Error('Esperando confirmación.');
+      const tx=store.transaction('events','readwrite');
+      for (const event of events) tx.objectStore('events').delete(event.id);
+      await done(tx);
+    }
+  } catch (e) {
+    const message=e instanceof Error && /sesión|autorizó/.test(e.message) ?
+      e.message : 'Guardado en el teléfono. Reintentando…';
+    onChange?.(await pending().catch(()=>-1),message);
+    schedule(delay);
+    delay=Math.min(300000,delay*2);
+  } finally {
+    syncing=false;
+    if (queued) {queued=false; schedule();}
+  }
+}
+
+export function watchSync(listener:(count:number,status:string)=>void) {
+  onChange=listener;
+  const wake=()=>schedule(50);
+  window.addEventListener('online',wake);
+  document.addEventListener('visibilitychange',wake);
+  wake();
+  return ()=>{
+    onChange=undefined;
+    if (timer) clearTimeout(timer);
+    window.removeEventListener('online',wake);
+    document.removeEventListener('visibilitychange',wake);
+  };
+}
