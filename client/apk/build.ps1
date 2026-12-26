@@ -33,7 +33,7 @@ try {
     Copy-Item -LiteralPath $catalog -Destination "$work\assets\catalog.bin"
     & "$bt\aapt2.exe" compile --dir res -o "$work\res.zip"
     & "$bt\aapt2.exe" link -I $platform --manifest AndroidManifest.xml -o "$work\unsigned.apk" "$work\res.zip"
-    javac.exe --release 8 -encoding UTF-8 -classpath $platform -d $work MainActivity.java
+    javac.exe --release 8 -encoding UTF-8 -classpath $platform -d $work MainActivity.java LocalPlayback.java
     $classes = Get-ChildItem -LiteralPath "$work\dev" -Filter *.class -Recurse
     & "$bt\d8.bat" --min-api 26 --lib $platform --output $work $classes.FullName
     Push-Location $work

@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.content.SharedPreferences;
@@ -33,6 +36,35 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final String HOME = "http://127.0.0.1:8000/";
     private WebView page;
+    private ConnectivityManager connectivity;
+    private Boolean previousWifi;
+    private final ConnectivityManager.NetworkCallback networkListener = new ConnectivityManager.NetworkCallback() {
+        @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { networkChanged(); }
+        @Override public void onLost(Network network) { networkChanged(); }
+    };
+    private void networkChanged() {
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            boolean wifi = onWifi();
+            if (previousWifi != null && previousWifi == wifi) return;
+            previousWifi = wifi;
+            page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-network'))", null);
+        });
+    }
+
+    private boolean onWifi() {
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+    }
+
+    @Override protected void onDestroy() {
+        connectivity.unregisterNetworkCallback(networkListener);
+        LocalPlayback.detach(this,page);
+        page.destroy();
+        super.onDestroy();
+    }
     private final java.util.concurrent.atomic.AtomicReference<String> pendingLogin =
         new java.util.concurrent.atomic.AtomicReference<>("");
     private ValueCallback<Uri[]> chooser;
@@ -41,6 +73,8 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         page = new WebView(this);
+        connectivity = getSystemService(ConnectivityManager.class);
+        connectivity.registerDefaultNetworkCallback(networkListener);
         page.setBackgroundColor(0xff12121b);
         page.getSettings().setAllowFileAccess(false);
         page.getSettings().setAllowContentAccess(false);
@@ -152,6 +186,12 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public String takeLogin() { return pendingLogin.getAndSet(""); }
+        @JavascriptInterface public void playback(String title, boolean playing, long position, long duration) {
+            runOnUiThread(() -> {
+                if (!isDestroyed()) LocalPlayback.update(MainActivity.this,page,title,playing,position,duration);
+            });
+        }
+        @JavascriptInterface public boolean wifi() { return onWifi(); }
 
         @JavascriptInterface public synchronized String read() {
             try {

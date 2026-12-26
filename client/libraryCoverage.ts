@@ -1,4 +1,4 @@
-import {identity, scanPage, SpotifyError} from './androidSpotify';
+import {identity, scanPage, SpotifyError,canSync,waitReason,watchNetwork} from './androidSpotify';
 import {fingerprints, index, normalizeISRC, resolveRecording, type Gap} from './phoneQueue';
 import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts} from './phoneStore';
 
@@ -95,7 +95,8 @@ export async function openMusic(choice:List|undefined,progress:(s:string)=>void,
   progress('Abriendo tu música…');
   const hit=await cached<Batch>(id).catch(()=>undefined);
   let batch=hit;
-  if (!hit || (choice?.snapshot && choice.snapshot!==hit.snapshot)) {
+  if (!hit && !canSync()) throw new Error(waitReason()+'. Esta lista todavía no está guardada. Revisa Sincronización.');
+  if (!hit || (canSync() && choice?.snapshot && choice.snapshot!==hit.snapshot)) {
     progress('Cargando desde Spotify…');
     batch=await tracksFor(id,choice?.snapshot,signal,progress);
   }
@@ -190,6 +191,7 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
   for (const source of sources) for (const t of source.songs) {
     if (!t.code && codes.has(t.id)) aliases.set(t.id,codes.get(t.id)!);
   }
+  if (!canSync()) throw new Error(waitReason());
   if (!stopped && !listProblem) await cache('codes',aliases).catch(()=>{});
   const updates=await catalog();
   const keys=await fingerprints(sources.flatMap(s=>s.songs.map(t=>t.code ?? codes.get(t.id) ?? t.id)),signal);
@@ -246,6 +248,7 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
 let currentRead:{incremental:boolean;controller:AbortController; result:Promise<Report>; listeners:Set<(text:string)=>void>}|undefined;
 
 export async function measureLibrary(signal:AbortSignal, progress:(text:string)=>void,incremental=false,supplied?:List[]):Promise<Report> {
+  if (!canSync()) throw new Error(waitReason()+'. Se actualizará automáticamente al recuperar la conexión permitida.');
   if (!incremental && currentRead?.incremental) {
     currentRead.controller.abort();
     await currentRead.result.catch(()=>{});
@@ -254,11 +257,10 @@ export async function measureLibrary(signal:AbortSignal, progress:(text:string)=
   if (!currentRead) {
     const controller=new AbortController(), listeners=new Set<(text:string)=>void>();
     const result=scan(controller.signal,text=>listeners.forEach(fn=>fn(text)),incremental,supplied).then(async report=>{
-      const delay=report.stopped || report.warning || report.listProblem ? 15*60000 : 86400000;
+      const delay=report.stopped || report.warning || report.listProblem ? 15*60000 : 6*3600000;
       if (!controller.signal.aborted) {
         const planned=Date.now()+Math.max(delay,report.retryMs);
-        const prior=incremental ? await nextScan() : 0;
-        await planScan(prior && !report.retryMs ? Math.min(prior,planned) : planned);
+        await planScan(planned);
       }
       return report;
     }).finally(()=>{currentRead=undefined;});
@@ -275,18 +277,23 @@ export async function measureLibrary(signal:AbortSignal, progress:(text:string)=
 export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fresh:boolean)=>void) {
   const owner=identity()?.owner;
   const stop=new AbortController();
-  let timer:ReturnType<typeof setTimeout>,checking=false,last=0,retryAt=0;
+  let timer:ReturnType<typeof setTimeout>,checking=false,retryAt=0;
   const current=()=>!stop.signal.aborted && !!owner && identity()?.owner===owner;
   let fresh=false;
   notifyLists=lists=>{if (current()) {fresh=true;onLists(lists,true);}};
-  recentLists().then(lists=>{if (lists && current() && !fresh) onLists(lists,false);}).catch(()=>{});
+  const localLists=recentLists().catch(()=>undefined);
+  localLists.then(lists=>{if (lists && current() && !fresh) onLists(lists,false);});
   function schedule(wait:number) {
     clearTimeout(timer);
     if (current()) timer=setTimeout(()=>check(),Math.min(86400000,Math.max(wait,500)));
   }
   function wake() {
     clearTimeout(timer);
-    if (!document.hidden && navigator.onLine) timer=setTimeout(()=>check(true),250);
+    if (canSync()) timer=setTimeout(()=>check(),250);
+    else {
+      currentRead?.controller.abort();
+      if (current()) notify(waitReason()+' · Se usará la biblioteca local');
+    }
   }
   let rescan=false;
   updateLibrary=lists=>{
@@ -295,44 +302,41 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
   };
   async function check(trigger=false,supplied?:List[]) {
     if (!current() || checking || document.hidden) return;
-    if (!navigator.onLine) { notify('Biblioteca pendiente de conexión'); return; }
+    if (!canSync()) { notify(waitReason()+' · Se usará la biblioteca local'); return; }
     checking=true;
     let wait=900000;
     try {
       const due=await nextScan();
       if (!current()) return;
       if (retryAt>Date.now()) { wait=retryAt-Date.now(); return; }
-      if (!supplied && due>Date.now() && (!trigger || Date.now()-last<300000)) {
+      if (!trigger && due>Date.now() && (fresh || await localLists)) {
         wait=due-Date.now();
         notify('Próxima revisión automática · '+new Date(due).toLocaleString('es'));
         return;
       }
-      last=Date.now();
-      const result=await measureLibrary(stop.signal,text=>{ if(current()) notify(text); },due>last,supplied);
+      const result=await measureLibrary(stop.signal,text=>{ if(current()) notify(text); },due>0,supplied);
       if (!current()) return;
       retryAt=Date.now()+result.retryMs;
       wait=(await nextScan())-Date.now();
       notify((result.complete?'Biblioteca revisada':'Lectura parcial')+(' · '+result.total+' únicas · '+result.acoustic+' con acústica · '+result.labels+' con ánimo')+
         (result.warning ? ' · '+result.warning : ''));
     } catch {
-      if (current()) notify('Revisión pendiente · reintento automático');
+      if (current()) notify(canSync()?'Revisión pendiente · reintento automático':waitReason()+' · Se usará la biblioteca local');
     } finally {
       checking=false;
       if (rescan && current()) {
         rescan=false;
         await planScan(0);
         schedule(500);
-      } else schedule(wait);
+      } else if (canSync()) schedule(wait);
     }
   }
-  window.addEventListener('online',wake);
-  document.addEventListener('visibilitychange',wake);
+  const release=watchNetwork(wake);
   wake();
   return ()=>{
     notifyLists=undefined;updateLibrary=undefined;
     stop.abort();
     clearTimeout(timer);
-    window.removeEventListener('online',wake);
-    document.removeEventListener('visibilitychange',wake);
+    release();
   };
 }

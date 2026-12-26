@@ -51,7 +51,7 @@ export async function cache(key:string,value:unknown) {
   const store=await db();
   const tx=store.transaction(cacheName,'readwrite');
   if (value==null) tx.objectStore(cacheName).delete(key);
-  else tx.objectStore(cacheName).put({until:Date.now()+12*3600000,value},key);
+  else tx.objectStore(cacheName).put({until:Date.now()+7*86400000,value},key);
   await done(tx);
 }
 
@@ -64,7 +64,7 @@ export async function pruneCache(ids?:Set<string>) {
     cursor.onsuccess=()=>{
       const row=cursor.result;
       if (!row) return;
-      if (row.value.until<=Date.now() || !ids.has(String(row.key))) row.delete();
+      if (row.value.until<=Date.now() || (!ids.has(String(row.key)) && row.key!=='active-queue')) row.delete();
       row.continue();
     };
   }
@@ -76,8 +76,13 @@ export type Counts={total:number;acoustic:number;labels:number;full:number;dupli
 export async function saveCounts(summary:Counts) {
   const tx=(await db()).transaction('state','readwrite');
   tx.objectStore('state').put(summary,summary.complete?'complete-counts':'partial-counts');
+  if (summary.complete) tx.objectStore('state').put(summary,'last-complete');
   await done(tx);
   syncCatalog();
+}
+
+export async function lastCounts():Promise<Counts|undefined> {
+  return read((await db()).transaction('state').objectStore('state').get('last-complete'));
 }
 
 export async function missingSince():Promise<Map<string,number>> {
@@ -233,7 +238,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
     let wait=6*3600000;
     try {
       const store=await db();
-      if (!navigator.onLine) { notify('Sin conexión · catálogo guardado'); return; }
+      if (!mobile.canSync()) { notify(mobile.waitReason()+' · catálogo guardado'); return; }
       let failed=false;
       for (const name of ['complete-counts','partial-counts']) {
         try {
@@ -309,19 +314,18 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void) {
       wait=backoff; backoff=Math.min(backoff*2,300000);
     } finally {
       running=false;
-      schedule(again ? 100 : wait);
+      if (mobile.canSync()) schedule(again ? 100 : wait);
+      else notify(mobile.waitReason()+' · catálogo guardado');
       again=false;
     }
   }
   wakeResearch=wake;
   const unsubscribe=mobile.subscribe(owner,wake);
-  window.addEventListener('online',wake);
-  document.addEventListener('visibilitychange',wake);
+  const release=mobile.watchNetwork(wake);
   wake();
   return ()=>{
     active=false; clearTimeout(timer); wakeResearch=undefined; unsubscribe();
-    window.removeEventListener('online',wake);
-    document.removeEventListener('visibilitychange',wake);
+    release();
   };
 }
 
@@ -467,8 +471,8 @@ async function flush() {
         onChange?.(0,'Al día');
         return;
       }
-      onChange?.(await pending(),navigator.onLine ? 'Sincronizando…' : 'Sin conexión');
-      if (!navigator.onLine) return;
+      onChange?.(await pending(),mobile.canSync() ? 'Sincronizando…' : mobile.waitReason());
+      if (!mobile.canSync()) return;
       const result=await mobile.upload(owner,events);
       if (!onChange || mobile.identity()?.owner!==owner) return;
       if (!Array.isArray(result?.accepted) || !events.every(e=>result.accepted.includes(e.id)))
@@ -481,7 +485,7 @@ async function flush() {
     const message=e instanceof Error && /sesión|autorizó/.test(e.message) ?
       e.message : 'Guardado en el teléfono. Reintentando…';
     onChange?.(await pending().catch(()=>-1),message);
-    schedule(delay);
+    if (mobile.canSync()) schedule(delay);
     delay=Math.min(300000,delay*2);
   } finally {
     syncing=false;
@@ -492,13 +496,11 @@ async function flush() {
 export function watchSync(listener:(count:number,status:string)=>void) {
   onChange=listener;
   const wake=()=>schedule(50);
-  window.addEventListener('online',wake);
-  document.addEventListener('visibilitychange',wake);
+  const release=mobile.watchNetwork(wake);
   wake();
   return ()=>{
     onChange=undefined;
     if (timer) clearTimeout(timer);
-    window.removeEventListener('online',wake);
-    document.removeEventListener('visibilitychange',wake);
+    release();
   };
 }

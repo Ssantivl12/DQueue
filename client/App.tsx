@@ -200,6 +200,8 @@ function FeelingEditor({track,save,busy}:{track:Track;save:(choice:FeelingChoice
 
 function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(task:()=>Promise<void>)=>Promise<void>}) {
   const [report,setReport]=useState<Report>();
+  const [last,setLast]=useState<phone.Counts>();
+  useEffect(()=>{void phone.lastCounts().then(setLast).catch(()=>{});},[research]);
   const [status,setStatus]=useState('');
   const [days,setDays]=useState(7);
   const [tab,setTab]=useState<'sources'|'gaps'|'labels'|'partial'>('sources');
@@ -233,6 +235,10 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
       <Text style={s.hint}>Revisa tus canciones guardadas y todas las playlists que Spotify permita leer. Necesitas Internet. Tu cola se mantiene intacta.</Text>
       <Text style={s.hint}>DQueue busca pendientes automáticamente. Este informe permite revisar el detalle. El catálogo común reúne las huellas de grabación y los campos faltantes sin nombres de usuario ni playlists.</Text>
       <Text style={s.trackTitle}>{research}</Text>
+      {!report && !status && last && <Text style={s.hint}>
+        Última medición guardada · {new Date(last.measured).toLocaleString('es')}{'\n'}
+        {last.total} únicas · {last.acoustic} con acústica · {last.full} con las tres medidas · {last.labels} con ánimo
+      </Text>}
       {status ? <>
         <Text style={s.trackTitle} accessibilityLiveRegion="polite">{status}</Text>
         {button('Cancelar lectura',()=>controller.current?.abort(),{icon:'x'})}
@@ -438,7 +444,7 @@ export default function App() {
   const {width} = useWindowDimensions();
   const wide = !inApk && width >= 1024;
   const compact = width < 620;
-  const player = useAudioPlayer(null);
+  const player = useAudioPlayer(null,{updateInterval:1000});
   const status = useAudioPlayerStatus(player);
   const [session, setSession] = useState<Session>();
   const [busy, setBusy] = useState(false);
@@ -466,6 +472,9 @@ export default function App() {
   const [catalogVersion,setCatalogVersion]=useState(0);
   const [research,setResearch]=useState('Comprobando catálogo…');
   const [proposals,setProposals]=useState<boolean>();
+  const [allowMobile,setAllowMobile]=useState(false);
+  const [syncAllowed,setSyncAllowed]=useState(false);
+  const [savedQueue,setSavedQueue]=useState(false);
   const [syncState,setSyncState] = useState('Comprobando…');
   const positionKey = inApk ? 'position-'+account?.owner : POSITION_KEY;
   const [pending,setPending] = useState(0);
@@ -494,6 +503,9 @@ export default function App() {
 
   function persist(next: Session) {
     setSession(next);
+    if (inApk && account && next.tracks.some(t=>t.spotify_uri)) {
+      phone.cache('active-queue',next).then(()=>setSavedQueue(true)).catch(()=>setMessage('No se pudo guardar la cola en el teléfono.'));
+    }
     if (!inApk && Platform.OS === 'web' && !next.tracks.some(track => track.spotify_uri)) {
       globalThis.localStorage?.setItem(STORAGE_KEY, next.id);
     }
@@ -578,6 +590,10 @@ export default function App() {
   useEffect(() => {
     if (!inApk || !account) return;
     let mounted=true;
+    const network=()=>{setAllowMobile(mobile.mobileSync());setSyncAllowed(mobile.canSync());};
+    network();
+    const release=mobile.watchNetwork(network);
+    phone.cached<Session>('active-queue').then(value=>{if(mounted && value) setSavedQueue(true);}).catch(()=>{});
     setProposals(undefined);
     phone.proposalConsent().then(value=>{if (mounted) setProposals(value);})
       .catch(()=>{if (mounted) setMessage('No se pudo leer la preferencia de investigación.');});
@@ -589,7 +605,7 @@ export default function App() {
       setChoices(items);
       if (fresh) setCheckedAt(new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}));
     });
-    return ()=>{mounted=false;stop();stopResearch();stopLibrary();};
+    return ()=>{mounted=false;release();stop();stopResearch();stopLibrary();};
   },[account]);
 
   useEffect(()=>{
@@ -604,6 +620,7 @@ export default function App() {
 
   async function signOut() {
     player.pause();
+    (window as any).DQueueVault?.playback?.('',false,0,0);
     await phone.pruneCache().catch(()=>{});
     if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
     mobile.disconnect();
@@ -648,6 +665,7 @@ export default function App() {
     catch { setUpdateState('failed'); }
   }
   async function loadChoices() {
+    if (!mobile.canSync()) throw new Error(mobile.waitReason()+'. Se usará la biblioteca local.');
     const items=await mobile.playlists();
     setChoices(items);
     setCheckedAt(new Date().toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}));
@@ -655,6 +673,7 @@ export default function App() {
   }
   function refresh() {
     if (lock.current || !account) return;
+    if (!mobile.canSync()) {setMessage(mobile.waitReason()+'. La actualización se retomará automáticamente.');return;}
     setRefreshing(true);
     if (panel==='coverage') {
       window.dispatchEvent(new Event('dqueue-coverage'));
@@ -867,7 +886,8 @@ export default function App() {
       let next: Session;
       if (inApk) {
         next = engine.apply(session,kind,data);
-        if (!selectedSpotify) await phone.save(next,kind,Number(data.id) || undefined);
+        if (!selectedSpotify) await phone.save(next,kind==='previous'?'play':kind,
+          kind==='previous'?next.current_id ?? undefined:Number(data.id) || undefined);
       } else try {
         const update = await request<Omit<Session, 'tracks'> & {tracks?: Track[]}>(
           `/api/sessions/${session.id}/actions?compact=true`, {
@@ -946,6 +966,44 @@ export default function App() {
       void act('play', {}, true);
     }
   }
+
+  const mediaPosition=useRef(0);
+  const mediaState=useRef('');
+  useEffect(()=>{
+    if (!inApk) return;
+    const bridge=(window as any).DQueueVault;
+    if (!session || !current?.audio_url) {
+      if (mediaState.current) bridge?.playback?.('',false,0,0);
+      mediaState.current='';
+      return;
+    }
+    if (loadedTrack.current!==current.id || !status.isLoaded || status.didJustFinish) return;
+    const position=Math.max(0,status.currentTime || 0);
+    const total=status.duration || current.seconds || 0;
+    const state=[session.id,current.id,status.playing,Math.round(total)].join('/');
+    const change=Math.abs(position-mediaPosition.current);
+    if (state===mediaState.current && change<20) return;
+    mediaState.current=state;
+    mediaPosition.current=position;
+    bridge?.playback?.(current.title || 'Música local',status.playing,Math.round(position*1000),Math.round(total*1000));
+    if (account && position>0) {
+      try {localStorage.setItem(positionKey,JSON.stringify({session:session.id,track:current.id,seconds:position}));} catch {}
+    }
+  },[session?.id,current?.id,status.isLoaded,status.playing,status.currentTime,status.duration,status.didJustFinish]);
+
+  useEffect(()=>{
+    if (!inApk || !session || !current?.audio_url) return;
+    (window as any).dqueueMedia=(action:string,ms:number)=>{
+      if (lock.current || loadedTrack.current!==current.id) return;
+      if (action==='next') void act('skip',{id:current.id},true);
+      else if (action==='previous' && session.history.length && status.currentTime<3) void act('previous',{},true);
+      else if (action==='previous' || (action==='seek' && Number.isFinite(ms))) {
+        mediaState.current='seek';
+        void player.seekTo(action==='previous'?0:Math.min(Math.max(0,ms/1000),status.duration)).catch(()=>{});
+      } else if ((action==='play' && !status.playing) || (action==='pause' && status.playing)) play();
+    };
+    return ()=>{delete (window as any).dqueueMedia;};
+  },[session,current,status.playing,status.duration,status.currentTime]);
 
   function remote(action: 'previous'|'next'|'resume'|'pause'|'queue') {
     if (!current?.spotify_uri) return;
@@ -1077,7 +1135,7 @@ export default function App() {
       <Feather name={verified?'check-circle':'alert-circle'} size={18} color={verified?aqua:muted}/>
       <Text style={[s.trackTitle,s.flex,verified && s.activeText]} accessibilityLiveRegion="polite">
         {!online ? 'Sin conexión · Cuenta guardada' : verified ? 'Spotify conectado' :
-          loginState==='expired' ? 'Vuelve a iniciar sesión' : loginState==='checking' ?
+          loginState==='expired' ? 'Vuelve a iniciar sesión' : !syncAllowed ? 'Cuenta guardada · Esperando Wi-Fi' : loginState==='checking' ?
           'Verificando Spotify…' : 'No se pudo verificar Spotify'}
       </Text>
     </View>
@@ -1128,7 +1186,14 @@ export default function App() {
       </View>
     </View>
     {!online && <Text style={s.hint}>Sin conexión · Spotify necesita internet</Text>}
-    {online && !choices && <View style={s.syncLine}>
+    {savedQueue && panel==='phone' && button('Retomar cola',()=>void run(async()=>{
+      const saved=await phone.cached<Session>('active-queue');
+      if (!saved) {setSavedQueue(false);throw new Error('Abre la lista para volver a guardarla.');}
+      const [bytes,updates]=await Promise.all([engine.index(),phone.catalog()]);
+      displaySession(engine.refreshTracks(saved,bytes,updates));
+    }),{icon:'list',disabled:busy})}
+    {online && !syncAllowed && <Text style={s.hint}>Usando la biblioteca local · Esperando Wi-Fi</Text>}
+    {online && syncAllowed && !choices && <View style={s.syncLine}>
       {loginState!=='expired' && <ActivityIndicator size="small" color={aqua}/>}
       <Text style={[s.hint,s.flex]}>{loginState==='expired'?'Vuelve a conectar Spotify desde Perfil.':libraryStatus}</Text>
     </View>}
@@ -1268,9 +1333,15 @@ export default function App() {
     {panel==='updates' && versionPanel}
     {panel === 'sync' && account && <View style={s.box}>
       <Text style={s.h2}>Sincronización automática</Text>
+      <Text style={s.trackTitle}>{allowMobile?'Wi-Fi y datos móviles':'Solo Wi-Fi'}</Text>
+      <Text style={s.hint}>La biblioteca, el catálogo y los cambios pendientes se actualizan al abrir DQueue o recuperar una red permitida. Spotify gestiona su propia reproducción y puede usar datos al escuchar música.</Text>
+      {button(allowMobile?'Usar solo Wi-Fi':'Permitir datos móviles',()=>void run(async()=>{
+        mobile.setMobileSync(!allowMobile);
+        setAllowMobile(mobile.mobileSync());setSyncAllowed(mobile.canSync());
+      }),{icon:allowMobile?'wifi':'smartphone',disabled:busy})}
       <Text style={s.trackTitle}>Eventos · {syncState}</Text>
       {pending>=0 && <Text style={s.secondary}>{pending} eventos pendientes</Text>}
-      <Text style={s.hint}>Mientras DQueue está abierta se envían las decisiones de cola, etiquetas, ambientes y valoraciones locales. Sin conexión, quedan pendientes en esta cuenta hasta que vuelvas a tener internet.</Text>
+      <Text style={s.hint}>Los cambios se guardan en esta cuenta hasta recibir confirmación. La sincronización se pausa con la pantalla bloqueada.</Text>
       <Text style={s.trackTitle}>{research}</Text>
       <Text style={s.trackTitle}>Catálogo común</Text>
       <Text style={s.hint}>{libraryStatus}</Text>

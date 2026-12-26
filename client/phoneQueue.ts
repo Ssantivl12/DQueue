@@ -252,7 +252,12 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
     return {...s, pass_number:s.pass_number+1, current_id:null, history:[], anchor:undefined,
       manual_queue:[], upcoming:[], direction:'seguir', skips:0,rejected:undefined,automatic:0};
   }
-  if (kind === 'play' || kind === 'queue') {
+  if (kind === 'previous' && s.current_id && s.history.length) {
+    s.manual_queue.unshift(s.current_id);
+    s.current_id=s.history.pop()!.id;
+    s.anchor=s.current_id;
+    s.skips=0; s.rejected=undefined;
+  } else if (kind === 'play' || kind === 'queue') {
     if (id && (!s.tracks[id-1] || s.current_id === id || s.history.some(h=>h.id===id)))
       throw new Error('Esta pista ya pasó.');
     if (kind === 'queue') {

@@ -1,7 +1,7 @@
 export const inApk = /\bDQueueAndroid\/1\b/.test(globalThis.navigator?.userAgent ?? '');
 export const redirectUri = 'dev.dqueue.app.spotify://callback';
 const base = 'https://dqueue.salguerosantiago.dev/api/mobile/';
-const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean};
+const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean;wifi():boolean};
 type Identity = {owner:string; name:string; refresh:string};
 type Session = {access:string; sync:string; expires:number};
 let active:Identity|undefined;
@@ -21,7 +21,40 @@ if (inApk) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.11.0';
+export const version = '0.12.0';
+export function mobileSync() {
+  return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
+}
+export function setMobileSync(enabled:boolean) {
+  if (!active || closed) throw new Error('Sesión cerrada.');
+  localStorage.setItem('dqueue-mobile-sync-'+active.owner,enabled?'yes':'no');
+  window.dispatchEvent(new Event('dqueue-network'));
+}
+export function canSync() {
+  return !!active && !closed && navigator.onLine && !document.hidden && (mobileSync() || vault?.wifi?.()===true);
+}
+export function waitReason() {
+  return !navigator.onLine ? 'Sin conexión' : document.hidden ? 'En pausa' : 'Esperando Wi-Fi';
+}
+export function watchNetwork(listener:()=>void) {
+  let previous=canSync();
+  function update(){
+    const allowed=canSync();
+    if (previous===allowed) return;
+    previous=allowed;
+    listener();
+  }
+  window.addEventListener('dqueue-network',update);
+  window.addEventListener('online',update);
+  window.addEventListener('offline',update);
+  document.addEventListener('visibilitychange',update);
+  return ()=>{
+    window.removeEventListener('dqueue-network',update);
+    window.removeEventListener('online',update);
+    window.removeEventListener('offline',update);
+    document.removeEventListener('visibilitychange',update);
+  };
+}
 export const website = 'https://dqueue.salguerosantiago.dev/';
 export const takeLogin = () => vault.takeLogin();
 export function waitingForLogin() {
@@ -40,7 +73,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>13 ? info.version : version;
+    return info.code>14 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -66,11 +99,12 @@ function base64url(bytes: Uint8Array) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function request(path:string, options:RequestInit) {
+async function request(path:string, options:RequestInit, sync=false) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   if (closed) throw new Error('Sesión cerrada.');
   lifetime.signal.addEventListener('abort',stop);
+  const release=sync ? watchNetwork(()=>{if (!canSync()) stop();}) : undefined;
   const timeout = setTimeout(stop,20000);
   try {
     return await fetch(base+path, {...options, credentials:'omit', redirect:'error',
@@ -78,6 +112,7 @@ async function request(path:string, options:RequestInit) {
   } finally {
     clearTimeout(timeout);
     lifetime.signal.removeEventListener('abort', stop);
+    release?.();
   }
 }
 
@@ -156,7 +191,7 @@ export const feelings = (owner:string,after:number,observations:unknown[],covera
 
 export function subscribe(owner:string, wake:()=>void) {
   let stream:AbortController|undefined, retry:ReturnType<typeof setTimeout>, delay=1500, stopped=false;
-  const activeNow=()=>!stopped && !closed && active?.owner===owner && !document.hidden && navigator.onLine;
+  const activeNow=()=>!stopped && active?.owner===owner && canSync();
   async function connect() {
     if (!activeNow() || stream) return;
     const controller=new AbortController();
@@ -201,27 +236,24 @@ export function subscribe(owner:string, wake:()=>void) {
     void connect();
   }
   lifetime.signal.addEventListener('abort',reconcile);
-  window.addEventListener('online',reconcile);
-  window.addEventListener('offline',reconcile);
-  document.addEventListener('visibilitychange',reconcile);
+  const release=watchNetwork(reconcile);
   reconcile();
   return ()=>{
     stopped=true;
     reconcile();
     lifetime.signal.removeEventListener('abort',reconcile);
-    window.removeEventListener('online',reconcile);
-    window.removeEventListener('offline',reconcile);
-    document.removeEventListener('visibilitychange',reconcile);
+    release();
   };
 }
 
 async function relay(owner:string, endpoint:string, body:object,valid=()=>true) {
   for (let i=0;i<2;i++) {
+    if (!canSync()) throw new Error(waitReason());
     if (active?.owner!==owner || closed) throw new Error('Sesión cerrada.');
     const current = await session();
-    if (closed || active?.owner!==owner || !valid()) throw new Error('Envío cancelado.');
+    if (!canSync() || active?.owner!==owner || !valid()) throw new Error('Envío cancelado.');
     const response = await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json',
-      Authorization:'Bearer '+current.sync},body:JSON.stringify(body)});
+      Authorization:'Bearer '+current.sync},body:JSON.stringify(body)},true);
     if (response.status===401 && !i) {
       if (tokens===current) tokens=undefined;
       continue;
@@ -236,7 +268,9 @@ export class SpotifyError extends Error {
 }
 
 async function spotify(path:string, method='GET', body?:unknown, signal=lifetime.signal, retry=true):Promise<any> {
+  if (method==='GET' && !canSync()) throw new Error(waitReason());
   const current = await session();
+  if (method==='GET' && !canSync()) throw new Error(waitReason());
   const response = await fetch('https://api.spotify.com/v1/' + path, {
     method, credentials:'omit', redirect:'error', cache:'no-store', signal,
     headers:{Authorization:'Bearer ' + current.access, ...(body !== undefined && {'Content-Type':'application/json'})},
@@ -274,9 +308,11 @@ export async function scanPage(id:string, offset:number, signal:AbortSignal) {
   signal.addEventListener('abort',stop);
   lifetime.signal.addEventListener('abort',stop);
   const timer=setTimeout(stop,30000);
+  const release=watchNetwork(()=>{if (!canSync()) stop();});
   try {return await spotify(path+'?limit='+limit+'&offset='+offset,'GET',undefined,ctl.signal);}
   finally {
     clearTimeout(timer);
+    release();
     signal.removeEventListener('abort',stop);
     lifetime.signal.removeEventListener('abort',stop);
   }
@@ -302,13 +338,14 @@ export async function playlists() {
   const stop=()=>controller.abort();
   lifetime.signal.addEventListener('abort',stop);
   const timer=setTimeout(stop,25000);
+  const release=watchNetwork(()=>{if (!canSync()) stop();});
   try {
     const result = await pages('me/playlists', row => row && {id:String(row.id), name:String(row.name), snapshot:row.snapshot_id},controller.signal);
     return result.items;
   } catch (error) {
     if (controller.signal.aborted) throw new Error('Spotify tardó demasiado. Vuelve a actualizar.');
     throw error;
-  } finally { clearTimeout(timer);lifetime.signal.removeEventListener('abort',stop); }
+  } finally { release();clearTimeout(timer);lifetime.signal.removeEventListener('abort',stop); }
 }
 
 export const play = (uris: string[]) => spotify('me/player/play','PUT',{uris});
