@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 raw=data/catalog/raw
 acoustic=https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps
-musicbrainz=https://data.metabrainz.org/pub/musicbrainz/data/fullexport/20261202-002233
+musicbrainz=https://data.metabrainz.org/pub/musicbrainz/data/fullexport
 zenodo=https://zenodo.org/records/2553414/files
 
 fetch() {
@@ -29,8 +29,23 @@ case "${1:-}" in
         done
         ;;
     identity)
-        fetch "$musicbrainz/SHA256SUMS" "$raw/musicbrainz.sha256"
-        fetch "$musicbrainz/mbdump.tar.bz2" "$raw/mbdump.tar.bz2"
+        version="$raw/musicbrainz.version"
+        if [[ -f "$raw/mbdump.tar.bz2" && -f "$raw/musicbrainz.sha256" ]]; then
+            exit 0
+        fi
+        if [[ ! -f "$version" ]]; then
+            if [[ -e "$raw/mbdump.tar.bz2.part" || -e "$raw/musicbrainz.sha256" || -e "$raw/mbdump.tar.bz2" ]]; then
+                echo 'Existing unversioned MusicBrainz files. Verify their release before resuming.' >&2
+                exit 1
+            fi
+            release=$(curl -fsSL --retry 4 "$musicbrainz/LATEST")
+            [[ "$release" =~ ^[0-9]{8}-[0-9]{6}$ ]] || exit 1
+            printf '%s\n' "$release" > "$version"
+        fi
+        release=$(<"$version")
+        [[ "$release" =~ ^[0-9]{8}-[0-9]{6}$ ]] || exit 1
+        fetch "$musicbrainz/$release/SHA256SUMS" "$raw/musicbrainz.sha256"
+        fetch "$musicbrainz/$release/mbdump.tar.bz2" "$raw/mbdump.tar.bz2"
         ;;
     genres)
         for source in discogs lastfm tagtraum; do

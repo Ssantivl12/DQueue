@@ -14,7 +14,9 @@ from scripts.enrich_playlist import find_mbid
 
 def run(contact: str) -> None:
     output = ROOT / "built/isrc-audit.json"
-    features = ROOT / "built/features.parquet"
+    features = ROOT / "built/sample-moods.parquet"
+    if not features.is_file():
+        features = ROOT / "built/features.parquet"
     reports = json.loads(output.read_text())["codes"] if output.is_file() else {}
     with duckdb.connect() as con:
         columns = con.read_parquet(str(features)).columns

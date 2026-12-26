@@ -4,6 +4,7 @@ import bz2
 import csv
 import hashlib
 import json
+import unicodedata
 from pathlib import Path
 from uuid import UUID
 
@@ -21,8 +22,24 @@ CHECKSUMS = {
 }
 
 
-def stage(raw: Path, temp: Path) -> None:
-    with temp.open("w", newline="") as stream:
+def clean_row(row):
+    if len(row) < 3:
+        return None
+    try:
+        mbid = UUID(row[0].strip())
+    except ValueError:
+        return None
+    labels = {
+        " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+        for label in row[2:]
+        if label.strip()
+    }
+    return (mbid, sorted(labels)) if labels else None
+
+
+def stage(raw: Path, temp: Path) -> dict:
+    counts = {"read": 0, "rejected": 0}
+    with temp.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         writer.writerow(["mbid", "source", "split", "labels"])
         for (source, split), expected in CHECKSUMS.items():
@@ -35,29 +52,38 @@ def stage(raw: Path, temp: Path) -> None:
                 for row in csv.reader(archive, delimiter="\t", quoting=csv.QUOTE_NONE):
                     if not row or row[0].strip() == "recordingmbid":
                         continue
-                    mbid, _, *labels = row
-                    cleaned = [label.strip() for label in labels if label.strip()]
-                    if cleaned:
-                        writer.writerow([UUID(mbid), source, split, json.dumps(cleaned)])
+                    counts["read"] += 1
+                    item = clean_row(row)
+                    if item:
+                        writer.writerow([item[0], source, split, json.dumps(item[1])])
+                    else:
+                        counts["rejected"] += 1
+    return counts
 
 
 def build(root: Path = ROOT) -> None:
     folder = root / "built"
+    folder.mkdir(parents=True, exist_ok=True)
     output = folder / "genre-research.parquet"
     staging = folder / "genre-research.next.parquet"
     annotations = folder / "genre-annotations.next.parquet"
     temp = folder / "genre-research.csv"
     features = folder / "features.parquet"
-    if not temp.is_file():
-        rows = folder / "genre-research.next.csv"
-        stage(root / "raw/genre", rows)
-        rows.replace(temp)
+    existing = folder / "genre-annotations.parquet"
+    report_path = folder / "genre-research.json"
+    previous = json.loads(report_path.read_text()) if report_path.is_file() else {}
+    source_hashes = {f"{name}-{split}": checksum for (name, split), checksum in CHECKSUMS.items()}
+    reuse = existing.is_file() and previous.get("source_md5") == source_hashes
+    counts = previous["rows"] if reuse else stage(root / "raw/genre", temp)
     with duckdb.connect(config={"threads": "2", "memory_limit": "1500MB"}) as con:
         con.execute("SET preserve_insertion_order=false")
-        con.execute(f"""
+        if reuse:
+            annotations = existing
+        else:
+            con.execute(f"""
             COPY (
                 SELECT g.mbid::UUID AS mbid, g.source, g.split,
-                       list_sort(list_distinct(flatten(list(g.labels::VARCHAR[])))) AS labels
+                       list_sort(list_distinct(flatten(list(g.labels::JSON::VARCHAR[])))) AS labels
                 FROM read_csv('{temp}', header=true, all_varchar=true) g
                 GROUP BY g.mbid, g.source, g.split ORDER BY mbid, g.source, g.split
             ) TO '{annotations}' (FORMAT PARQUET, COMPRESSION ZSTD)
@@ -73,7 +99,7 @@ def build(root: Path = ROOT) -> None:
         columns = [f"a.{name}" if name in available else f"NULL AS {name}" for name in signals]
         con.execute(f"""
             COPY (
-                SELECT g.*, {','.join(columns)} FROM genre g JOIN acoustic a USING (mbid)
+                SELECT g.*, {",".join(columns)} FROM genre g JOIN acoustic a USING (mbid)
                 ORDER BY mbid, source, split
             ) TO '{staging}' (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
@@ -93,6 +119,8 @@ def build(root: Path = ROOT) -> None:
     report = {
         "dataset": "https://doi.org/10.5281/zenodo.2553414",
         "license": "CC BY-NC-SA 4.0",
+        "rows": counts,
+        "source_md5": source_hashes,
         "recordings_with_genre_annotations": total,
         "recordings_matched_to_acousticbrainz": covered,
         "matched_with_multiple_genre_sources": multiple,
@@ -102,8 +130,9 @@ def build(root: Path = ROOT) -> None:
     report_tmp = folder / "genre-research.next.json"
     report_tmp.write_text(json.dumps(report, indent=2) + "\n")
     report_tmp.replace(folder / "genre-research.json")
-    temp.unlink()
-    annotations.unlink()
+    if not reuse:
+        temp.unlink()
+        annotations.replace(existing)
     print(json.dumps(report, indent=2))
 
 

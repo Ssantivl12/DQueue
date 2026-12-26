@@ -1,12 +1,12 @@
 """Join verified MetaBrainz releases without installing a MusicBrainz server."""
 
 import argparse
+import bz2
 import csv
 import hashlib
 import json
 import re
 import shutil
-import subprocess
 import tarfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import duckdb
+import zstandard
 
 ROOT = Path(__file__).resolve().parents[1] / "data/catalog"
 AB = "acousticbrainz-lowlevel-features-20220623"
@@ -39,24 +40,12 @@ ISO = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
 
 @contextmanager
 def members(path: Path):
-    decoder = (
-        ["zstd", "-dc"]
-        if path.suffix == ".zst"
-        else (["lbzip2", "-n", "3", "-dc"] if shutil.which("lbzip2") else ["bzip2", "-dc"])
-    )
-    process = subprocess.Popen(
-        [*decoder, str(path)],
-        stdout=subprocess.PIPE,
-    )
-    try:
-        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-            yield archive
-    finally:
-        if process.stdout:
-            process.stdout.close()
-        if process.poll() is None:
-            process.terminate()
-        process.wait()
+    decoder = zstandard.open if path.suffix == ".zst" else bz2.open
+    with (
+        decoder(path, "rb") as stream,
+        tarfile.open(fileobj=stream, mode="r|", bufsize=128 * 1024) as archive,
+    ):
+        yield archive
 
 
 def verified(path: Path, sums: Path) -> str:
@@ -114,10 +103,11 @@ def sample_moods(con, raw: Path, out: Path) -> None:
     verified(source, raw / "acousticbrainz-sample.sha256")
     output = out / "sample.csv"
     staging = out / "moods.next.parquet"
-    with output.open("w", newline="") as stream, members(source) as archive:
+    with output.open("w", newline="", encoding="utf-8") as stream, members(source) as archive:
         writer = csv.writer(stream)
         writer.writerow(["mbid", "title", "artist", "isrc", *MOODS])
         for member in archive:
+            archive.members.clear()
             if not member.isfile() or not member.name.endswith("-0.json"):
                 continue
             item = json.load(archive.extractfile(member))
@@ -143,11 +133,13 @@ def sample_moods(con, raw: Path, out: Path) -> None:
             )
     con.execute(f"""
         COPY (SELECT try_cast(mbid AS UUID) AS mbid, title, artist, isrc AS submitted_isrc,
-                     {','.join(f'try_cast({mood} AS DOUBLE) AS {mood}' for mood in MOODS)}
+                     {",".join(f"case when try_cast({mood} AS DOUBLE) between 0 and 1 then {mood}::DOUBLE end AS {mood}" for mood in MOODS)}
         FROM read_csv('{output}', header=true, all_varchar=true)
         WHERE try_cast(mbid AS UUID) IS NOT NULL)
         TO '{staging}' (FORMAT PARQUET, COMPRESSION ZSTD)
     """)
+    staging.replace(out / "sample-moods.parquet")
+    shutil.copyfile(out / "sample-moods.parquet", staging)
     staging.replace(out / "moods.parquet")
     output.unlink()
 
@@ -163,8 +155,11 @@ def core_identity(con, raw: Path, out: Path) -> None:
 
 def materialize_identity(con, paths: dict[str, Path], out: Path) -> None:
     def tsv(name: str) -> str:
+        with paths[name].open("rb") as stream:
+            count = stream.readline().count(b"\t") + 1
+        names = [f"column{i}" for i in range(count)]
         return (
-            f"read_csv('{paths[name]}', delim='\t', header=false, all_varchar=true, "
+            f"read_csv('{paths[name]}', delim='\t', names={names}, header=false, all_varchar=true, "
             f"quote='', escape='', nullstr='\\N', sample_size=100000)"
         )
 
@@ -179,10 +174,8 @@ def materialize_identity(con, paths: dict[str, Path], out: Path) -> None:
         CREATE TABLE credits AS
         SELECT column0::INTEGER AS id, column1 AS artist FROM {tsv("artist_credit")};
         CREATE TABLE codes AS
-        SELECT column1::INTEGER AS rid, trim(column2) AS isrc FROM {tsv("isrc")};
+        SELECT column1::INTEGER AS rid, upper(replace(trim(column2), '-', '')) AS isrc FROM {tsv("isrc")};
     """)
-    # Uniqueness is calculated on the full identity source before selecting
-    # acoustically covered recordings, so filtering cannot hide ambiguity.
     con.execute(f"""
         COPY (
             WITH unique_isrcs AS (
@@ -211,13 +204,16 @@ def build(root: Path, phase: str) -> None:
     con = duckdb.connect()
     con.execute("SET threads=2; SET memory_limit='1700MB'; SET preserve_insertion_order=false")
     sums = {}
-    if phase == "identity" or (phase == "all" and (raw / MB).is_file() and
-                                not (out / "isrc.parquet").is_file()):
+    if phase == "identity" or (
+        phase == "all" and (raw / MB).is_file() and not (out / "isrc.parquet").is_file()
+    ):
         with (
             TemporaryDirectory(dir=out) as database_dir,
             duckdb.connect(str(Path(database_dir) / "catalog.duckdb")) as identity,
         ):
-            identity.execute("SET threads=2; SET memory_limit='2100MB'; SET preserve_insertion_order=false")
+            identity.execute(
+                "SET threads=2; SET memory_limit='2100MB'; SET preserve_insertion_order=false"
+            )
             core_identity(identity, raw, out)
     if phase == "identity":
         if not (out / "features.parquet").exists():
@@ -239,11 +235,8 @@ def build(root: Path, phase: str) -> None:
         keys.append("moods")
     if not keys:
         raise ValueError("No complete archives available.")
-    schemas = {
-        key: con.read_parquet(str(out / f"{key}.parquet")).columns[1:] for key in keys
-    }
+    schemas = {key: con.read_parquet(str(out / f"{key}.parquet")).columns[1:] for key in keys}
     output = out / "features.next.parquet"
-    # Join bounded MBID ranges to fit the catalogue build on a laptop.
     with TemporaryDirectory(dir=out) as partitions:
         for index in range(16):
             lower = UUID(int=index << 124)
@@ -258,7 +251,9 @@ def build(root: Path, phase: str) -> None:
                     f"(SELECT mbid, {columns} FROM read_parquet('{out / f'{name}.parquet'}') "
                     f"WHERE mbid BETWEEN '{lower}'::UUID AND '{upper}'::UUID GROUP BY mbid) {name}"
                 )
-            sources = " FULL OUTER JOIN ".join([relations[0], *(f"{rel} USING (mbid)" for rel in relations[1:])])
+            sources = " FULL OUTER JOIN ".join(
+                [relations[0], *(f"{rel} USING (mbid)" for rel in relations[1:])]
+            )
             path = Path(partitions) / f"{index:02}.parquet"
             con.execute(f"""
                 COPY (SELECT * FROM {sources} ORDER BY mbid) TO '{path}'
@@ -269,10 +264,15 @@ def build(root: Path, phase: str) -> None:
             (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
     report = read_report(con, out, output, keys, sums)
+    if (out / "mood-report.json").exists():
+        report["mood_aggregation"] = json.loads((out / "mood-report.json").read_text())
     if (out / "redirects.parquet").is_file():
-        report["additional_recordings_with_features_and_isrc"] = write_feature_redirects(con, out, output)
+        report["additional_recordings_with_features_and_isrc"] = write_feature_redirects(
+            con, out, output
+        )
     output.replace(out / "features.parquet")
     save_report(out, report)
+    con.close()
 
 
 def save_report(out: Path, report: dict) -> None:
@@ -304,9 +304,7 @@ def write_feature_redirects(con, out: Path, features: Path) -> int:
 def read_report(con, out, features, keys, sums):
     columns = [
         row[0]
-        for row in con.execute(
-            "DESCRIBE SELECT * FROM read_parquet(?)", [str(features)]
-        ).fetchall()
+        for row in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(features)]).fetchall()
     ]
     metrics = [
         "tempo",

@@ -1,0 +1,469 @@
+{
+  "pipeline": {
+    "scope": "full",
+    "status": "complete",
+    "verified": [
+      "references",
+      "sample",
+      "genre",
+      "acoustic",
+      "identity",
+      "high"
+    ],
+    "high_shards": 30,
+    "stage": "published",
+    "updated_utc": "2026-12-14T06:38:18.240163+00:00",
+    "musicbrainz": "20261210-162346"
+  },
+  "downloads": {
+    "bytes": 52922889123,
+    "total": 52922889123,
+    "complete": 34,
+    "files": 34
+  },
+  "genre_research": {
+    "dataset": "https://doi.org/10.5281/zenodo.2553414",
+    "license": "CC BY-NC-SA 4.0",
+    "rows": {
+      "read": 2374897,
+      "rejected": 0
+    },
+    "source_md5": {
+      "discogs-train": "062fc31d1d74ee9f36718eb2a934be79",
+      "discogs-validation": "1b9ae2055c3b4b32c5219ee93992de9e",
+      "lastfm-train": "797a4d6dfcdbe9c405f336225a97fd9e",
+      "lastfm-validation": "9fc1ced2b4317993ad91fd59e718f7ef",
+      "tagtraum-train": "91c1f0a325e8972dc63a02f8632b52be",
+      "tagtraum-validation": "3ff8d4dec1d43bdc791b8a502eedba5b"
+    },
+    "recordings_with_genre_annotations": 1348190,
+    "recordings_matched_to_acousticbrainz": 1342861,
+    "matched_with_multiple_genre_sources": 714481,
+    "by_source": [
+      {
+        "source": "discogs",
+        "recordings": 1098336,
+        "matched": 1094140
+      },
+      {
+        "source": "lastfm",
+        "recordings": 686978,
+        "matched": 684604
+      },
+      {
+        "source": "tagtraum",
+        "recordings": 589583,
+        "matched": 588232
+      }
+    ]
+  },
+  "references": {
+    "purpose": "Non-commercial research",
+    "jamendo": {
+      "source": "https://github.com/MTG/mtg-jamendo-dataset",
+      "version": "cafd8e20c265ed84f1e61f1c875327971f43a62f",
+      "metadata_license": "CC BY-NC-SA 4.0",
+      "metadata": {
+        "rows": 56639,
+        "invalid_rows": 2
+      },
+      "annotations": {
+        "rows": 55609
+      },
+      "recordings": 55609,
+      "recordings_with_metadata": 55607,
+      "recordings_with_genres": 55215,
+      "recordings_with_instruments": 25135,
+      "recordings_with_mood_themes": 18486
+    },
+    "deam": {
+      "source": "https://zenodo.org/records/11400122",
+      "manual": "https://cvml.unige.ch/databases/DEAM/manual.pdf",
+      "annotation_archive_license_as_published_on_zenodo": "CC BY 4.0",
+      "dataset_license_as_described_in_manual": "CC BY-NC",
+      "metadata": {
+        "rows": 1802,
+        "invalid_rows": 29
+      },
+      "static": {
+        "annotations": {
+          "rows": 1802
+        },
+        "recordings": 1802,
+        "recordings_with_metadata": 1773
+      },
+      "dynamic": {
+        "arousal": 129999,
+        "arousal_recordings": 1802,
+        "valence": 129998,
+        "valence_recordings": 1802
+      }
+    },
+    "artifacts": [
+      {
+        "file": "raw.meta.tsv",
+        "url": "https://raw.githubusercontent.com/MTG/mtg-jamendo-dataset/cafd8e20c265ed84f1e61f1c875327971f43a62f/data/raw.meta.tsv",
+        "sha256": "bb1efa2876536cbe1a8b67db5dda15249ca144f0cff69e481b638803cbdc9aca",
+        "bytes": 7848074
+      },
+      {
+        "file": "raw_30s_cleantags_50artists.tsv",
+        "url": "https://raw.githubusercontent.com/MTG/mtg-jamendo-dataset/cafd8e20c265ed84f1e61f1c875327971f43a62f/data/raw_30s_cleantags_50artists.tsv",
+        "sha256": "a30655f45f4a7b4f9dba2d6b51d78733be33687eae3e8b9795e2234d54ef4e56",
+        "bytes": 7807534
+      },
+      {
+        "file": "deam-metadata.zip",
+        "url": "https://cvml.unige.ch/databases/DEAM/metadata.zip",
+        "sha256": "3d1d5ab42e852803a770f2cfbd685c6b464e1ebe76f26b0e10954597902b90f8",
+        "bytes": 344760
+      },
+      {
+        "file": "DEAM_Annotations.zip",
+        "url": "https://zenodo.org/records/11400122/files/DEAM_Annotations.zip?download=1",
+        "sha256": "8aef028d6b3d8592b755ae6aefc61c0f9962dce8af9c6bd231d4dc59d59670fd",
+        "bytes": 4718003
+      }
+    ]
+  },
+  "catalog": {
+    "recordings_with_features": 7564215,
+    "sources_joined": [
+      "rhythm",
+      "lowlevel",
+      "tonal",
+      "moods"
+    ],
+    "submissions_per_archive": {
+      "rhythm": 29460584,
+      "lowlevel": 29460584,
+      "tonal": 29460584
+    },
+    "field_coverage": {
+      "tempo": 7563374,
+      "onset_rate": 7564121,
+      "ab_danceability": 7564101,
+      "ab_loudness": 7564118,
+      "dynamic_complexity": 7564118,
+      "musical_key": 7539198,
+      "acoustic": 7537685,
+      "aggressive": 7537695,
+      "electronic": 7537691,
+      "happy": 7537683,
+      "party": 7537688,
+      "relaxed": 7537696,
+      "sad": 7537696
+    },
+    "identity_recordings": 41353006,
+    "unambiguous_isrc_codes": 6398788,
+    "recordings_with_features_and_isrc": 1622611,
+    "recordings_with_features_and_identity": 6764037,
+    "mood_aggregation": {
+      "shards": 30,
+      "submissions": 29456829,
+      "recordings": 7564215,
+      "disputed": 1088424
+    },
+    "additional_recordings_with_features_and_isrc": 39088
+  },
+  "coverage_checks": [
+    {
+      "query": "SELECT isrc FROM isrc  ORDER BY md5(isrc) LIMIT 2500",
+      "coverage": {
+        "total": 2500,
+        "with_features": 694,
+        "with_tags": 591,
+        "with_styles": 205,
+        "with_tempo": 694,
+        "with_loudness": 0,
+        "with_acousticbrainz_loudness": 694,
+        "with_onset_rate": 694
+      }
+    },
+    {
+      "query": "SELECT isrc FROM isrc semi join features f using (mbid) ORDER BY md5(isrc) LIMIT 2500",
+      "coverage": {
+        "total": 2500,
+        "with_features": 2500,
+        "with_tags": 2130,
+        "with_styles": 741,
+        "with_tempo": 2500,
+        "with_loudness": 0,
+        "with_acousticbrainz_loudness": 2500,
+        "with_onset_rate": 2500
+      }
+    },
+    {
+      "query": "SELECT isrc FROM isrc semi join feature_redirects r using (mbid) ORDER BY md5(isrc) LIMIT 2500",
+      "coverage": {
+        "total": 2500,
+        "with_features": 2500,
+        "with_tags": 2141,
+        "with_styles": 409,
+        "with_tempo": 2499,
+        "with_loudness": 0,
+        "with_acousticbrainz_loudness": 2500,
+        "with_onset_rate": 2500
+      }
+    }
+  ],
+  "source_archives": {
+    "acoustic": [
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-lowlevel-features-20220623/acousticbrainz-lowlevel-features-20220623-tonal.tar.zst",
+        "path": "acousticbrainz-lowlevel-features-20220623-tonal.tar.zst",
+        "checksum": "fa1d9e4c5e1af80372d9dbf96bc25bb84a3b0165600fbe2684496dbd1445bc0d",
+        "bytes": 883618800
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-lowlevel-features-20220623/acousticbrainz-lowlevel-features-20220623-rhythm.tar.zst",
+        "path": "acousticbrainz-lowlevel-features-20220623-rhythm.tar.zst",
+        "checksum": "5f813ff49c2ac1f35cca3947e081178758cddbd9b5292163dff58bdf3a025fad",
+        "bytes": 1260693156
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-lowlevel-features-20220623/acousticbrainz-lowlevel-features-20220623-lowlevel.tar.zst",
+        "path": "acousticbrainz-lowlevel-features-20220623-lowlevel.tar.zst",
+        "checksum": "cf1b6511d9c33996edb1bbf1c6415b428bf45f263b0f87af4a7afa8ed70985ea",
+        "bytes": 1159433718
+      }
+    ],
+    "high": [
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-0.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-0.tar.zst",
+        "checksum": "494f3751a447f6e9d7e6af13e8bc00cb66aaf47ab9f7bcfb2e9a5f5ccc162f02",
+        "bytes": 1066361244
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-1.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-1.tar.zst",
+        "checksum": "c7d477b2f5143f2d52f69cfd58845c8731360a9b9fb899b3d58cf96c50b20877",
+        "bytes": 1882653322
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-2.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-2.tar.zst",
+        "checksum": "2c5530e1dcec4445a4f5a3ecc315f0ae28ded27676d6fdf66e9bddb73cf04ab2",
+        "bytes": 981899523
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-3.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-3.tar.zst",
+        "checksum": "3146b2b3b3337ad2144e7b114e20960e0a629ff3e01b68db1238237147cc7a6d",
+        "bytes": 1260239884
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-4.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-4.tar.zst",
+        "checksum": "3c8459cb2fcad6f00317819b616dcb650a9dc8fca8ff7366c7d6398963e5e448",
+        "bytes": 1602952729
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-5.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-5.tar.zst",
+        "checksum": "d1fc7b763ff67ca0e5cce0cb902f8c100dc8b52e2f11e81295373b8d8d2d0321",
+        "bytes": 1212529506
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-6.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-6.tar.zst",
+        "checksum": "9da244ae35782c63888bf82c367048d4ecbcb6800d178d33ddc01a8c05aca661",
+        "bytes": 1066682568
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-7.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-7.tar.zst",
+        "checksum": "4d2922e0e118082760143c04ad6de4467178f4a860781c8dec8664b080250600",
+        "bytes": 1217290898
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-8.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-8.tar.zst",
+        "checksum": "5e5e29c3ce9cf72a1f419f2aadc222ceb3767a35c237dab4a9f16eff7ddbc093",
+        "bytes": 1821983564
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-9.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-9.tar.zst",
+        "checksum": "ab4ba594a90ac130c3e0f0ca3f22d2d0453edd446dec04e59adbe23b0b31f80e",
+        "bytes": 1578686749
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-10.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-10.tar.zst",
+        "checksum": "77f95d3dbe69b090c74ea62f4595a1cecaa288a05174706596cb3c4daaa63753",
+        "bytes": 1381069920
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-11.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-11.tar.zst",
+        "checksum": "89694d3faac3371364723c75917695333c3b4be35ed96e6c3ad08c1b6ca18c47",
+        "bytes": 1124727443
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-12.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-12.tar.zst",
+        "checksum": "cd290ff555aff9efbd4aafeae26acc25bd2dde3746de4c2be36556c49c6891a9",
+        "bytes": 1129347722
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-13.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-13.tar.zst",
+        "checksum": "87f835d9b417d19a4e35924824986b916b1002064e97cfdab39b24444c9937ac",
+        "bytes": 1254874608
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-14.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-14.tar.zst",
+        "checksum": "105b3f48501128f1e45fba278fedd5bd8dc7a5b43ccabd88bed7bd9d777e9eca",
+        "bytes": 2455527395
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-15.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-15.tar.zst",
+        "checksum": "d50bbbe1e97f947f5e3195df35031cd55651275a6050ac40036e78c26ea828ba",
+        "bytes": 1740772325
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-16.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-16.tar.zst",
+        "checksum": "1b0ab7b83eeece55593521ab0dd08a09b9608371cdb7737ef623398dd954726d",
+        "bytes": 1483097098
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-17.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-17.tar.zst",
+        "checksum": "396b964d8a0a43896aa92615c0dc72d9c18c61f04d996c9d0de3cdb79b4e703f",
+        "bytes": 1816425021
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-18.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-18.tar.zst",
+        "checksum": "0fb4c3357ffdc3ae66b81c1b945bc7c8b165a2b0415d51a969d07157e923ea78",
+        "bytes": 1759248242
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-19.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-19.tar.zst",
+        "checksum": "8b29e8cca2c12ad177365b6886ff0abafe2e409c88379b51fd3ca1dd18f1a82e",
+        "bytes": 1864709694
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-20.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-20.tar.zst",
+        "checksum": "9e73d633d8ad6aea29fd1aabc8537e04b66c49b0642f359e6ce7b3eb01664277",
+        "bytes": 1457402879
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-21.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-21.tar.zst",
+        "checksum": "c8e68738a18ac0ca3f8f7a436694ebd9559878217a34397de2f9732ccf3c2ef3",
+        "bytes": 1352164701
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-22.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-22.tar.zst",
+        "checksum": "61be87dbcae28e824450dd938e32a1755f03046b11940004254726b6d7c56f6c",
+        "bytes": 1503392802
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-23.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-23.tar.zst",
+        "checksum": "e4d3efd928433b0d6cc58e1e75bb468b8b43f31aaa3108b208ec2ad525caedfb",
+        "bytes": 1250675368
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-24.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-24.tar.zst",
+        "checksum": "cadb02374688d5907177beb247401875bdbde3585e76d6f4652b3188aa36b7b8",
+        "bytes": 871397367
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-25.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-25.tar.zst",
+        "checksum": "3dc0da839a0647b797bfb89beefb3f46e2212b79cbb660ea235e1c2be92bd5bb",
+        "bytes": 1115967747
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-26.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-26.tar.zst",
+        "checksum": "67592477cee0c41cb935aaf5dcb139f6f5901654a16d3aada2ca6374bb9b1fce",
+        "bytes": 1231297127
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-27.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-27.tar.zst",
+        "checksum": "06f9cfe025ba8f9b3adb9154338330aac2e7c728f441821fde1baff57c33c325",
+        "bytes": 1145607405
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-28.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-28.tar.zst",
+        "checksum": "07e1deb12e5781ea1c86aec6e95f15446755115ed6a4821f7400124c3bbfffab",
+        "bytes": 1622986231
+      },
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-highlevel-json-20220623/acousticbrainz-highlevel-json-20220623-29.tar.zst",
+        "path": "acousticbrainz-highlevel-json-20220623-29.tar.zst",
+        "checksum": "12d4d186bdb3a82fd76ecb12a91315cb636b042d71832bf78e000c2e26a3defa",
+        "bytes": 528564343
+      }
+    ],
+    "sample": [
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/dumps/acousticbrainz-sample-json-20220623/acousticbrainz-highlevel-sample-json-20220623-0.tar.zst",
+        "path": "acousticbrainz-highlevel-sample-json-20220623-0.tar.zst",
+        "checksum": "952bdbc23a0684ebd931c59c648ca847b5a8281030f5b305adf449e563955c9f",
+        "bytes": 88818991
+      }
+    ],
+    "genre": [
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-discogs-train.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-discogs-train.tsv.bz2",
+        "checksum": "062fc31d1d74ee9f36718eb2a934be79",
+        "bytes": 37415385
+      },
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-discogs-validation.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-discogs-validation.tsv.bz2",
+        "checksum": "1b9ae2055c3b4b32c5219ee93992de9e",
+        "bytes": 7753086
+      },
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-lastfm-train.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-lastfm-train.tsv.bz2",
+        "checksum": "797a4d6dfcdbe9c405f336225a97fd9e",
+        "bytes": 23075281
+      },
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-lastfm-validation.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-lastfm-validation.tsv.bz2",
+        "checksum": "9fc1ced2b4317993ad91fd59e718f7ef",
+        "bytes": 4731497
+      },
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-tagtraum-train.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-tagtraum-train.tsv.bz2",
+        "checksum": "91c1f0a325e8972dc63a02f8632b52be",
+        "bytes": 19753904
+      },
+      {
+        "url": "https://zenodo.org/records/2553414/files/acousticbrainz-mediaeval-tagtraum-validation.tsv.bz2?download=1",
+        "path": "genre/acousticbrainz-mediaeval-tagtraum-validation.tsv.bz2",
+        "checksum": "3ff8d4dec1d43bdc791b8a502eedba5b",
+        "bytes": 3988371
+      }
+    ],
+    "identity": [
+      {
+        "url": "https://data.metabrainz.org/pub/musicbrainz/data/fullexport/20261210-162346/mbdump.tar.bz2",
+        "path": "mbdump.tar.bz2",
+        "checksum": "4bb84082a932d0732a518b04cfd211373c6f89d50737618fd5a2861eb5870ce7",
+        "bytes": 7838608024
+      }
+    ]
+  },
+  "total_input_bytes": 53129144009
+}
