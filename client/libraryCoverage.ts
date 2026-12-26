@@ -1,8 +1,10 @@
+import {share,retrieve,sixHours,type LibraryState} from './libraryCache';
 import {identity, scanPage, SpotifyError,canSync,waitReason,watchNetwork} from './androidSpotify';
 import {fingerprints, index, normalizeISRC, resolveRecording, type Gap} from './phoneQueue';
 import {catalog, missingSince, rememberMissing, queueResearch, nextScan, planScan, cache,cached,pruneCache,saveCounts,proposalConsent,proposalStats} from './phoneStore';
 
-type Song = {id:string; code:string|null; name:string;title:string;artist:string;uri:string|null; duration?:number};
+export type Omission={title:string;reason:string;url?:string};
+type Song = {original?:string;added?:number;art?:string;album?:string;id:string; code:string|null; name:string;title:string;artist:string;uri:string|null; duration?:number};
 type Source = {id:string; name:string; songs:Song[]; snapshot?:string; problem?:string};
 type Recording = Song & {features:number; labeled:boolean; days:number; ref:string};
 export type Report = Awaited<ReturnType<typeof scan>>;
@@ -17,7 +19,7 @@ function summarize(songs:Recording[]) {
     full:songs.filter(t=>t.features===3).length, labels:songs.filter(t=>t.labeled).length};
 }
 
-async function readAll(id:string, signal:AbortSignal, consume:(row:any)=>void, progress:(message:string)=>void) {
+async function readAll(id:string, signal:AbortSignal, consume:(row:any)=>void, progress:(message:string)=>void,more?:()=>void,stop?:(items:any[],total?:number)=>boolean) {
   let offset=0, total:number|undefined;
   for (;;) {
     if (signal.aborted) throw new Error('Lectura cancelada.');
@@ -42,73 +44,197 @@ async function readAll(id:string, signal:AbortSignal, consume:(row:any)=>void, p
     progress(offset+(total!=null?' de '+total:'')+' entradas');
     if (page.next===null) return total==null || offset===total ? undefined : 'Faltan entradas';
     if (!page.next || !page.items.length || (total!=null && offset>=total)) return 'Paginación incompleta';
+
     const next = new URL(page.next).searchParams.get('offset');
     if (next===null || Number(next)!==offset) return 'Paginación interrumpida';
+    if (offset===page.items.length && stop?.(page.items,total)) return;
+    more?.();
   }
 }
 
-type Batch={songs:Song[];skipped:number;snapshot?:string;problem?:string};
+type Batch=LibraryState & {head?:string;total?:number;songs:Song[];omitted?:Omission[];skipped:number;snapshot?:string;problem?:string};
 type List={id:string;name:string;snapshot?:string};
-const pending=new Map<string,{result:Promise<Batch>;listeners:Set<(text:string)=>void>}>();
+type Preview=(batch:Batch)=>void;
+const pending=new Map<string,{result:Promise<Batch>;batch:Batch;listeners:Set<(text:string)=>void>;previews:Set<Preview>}>();
+export async function recentChanges(id:string) {
+  const batch=await cached<Batch>(id).catch(()=>undefined);
+  const owner=identity()?.owner;
+  if (!batch && owner && canSync()) {
+    const remote=await retrieve<Batch>(owner,id).catch(()=>undefined);
+    const history=remote?.batch?.history ?? remote?.map?.history;
+    if (history) return {history,pending:false};
+  }
+  return {history:batch?.history,pending:!batch?.version};
+}
 export const recentLists=()=>cached<List[]>('lists');
 let notifyLists:((lists:List[])=>void)|undefined;
 export let updateLibrary:((lists?:List[]|true)=>void)|undefined;
 
-async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,progress:(s:string)=>void) {
+async function tracksFor(id:string,snapshot:string|undefined,signal:AbortSignal,progress:(s:string)=>void,
+  reuse=false,preview?:Preview) {
   const owner=identity()?.owner;
   if (!owner || signal.aborted) throw new Error('Lectura cancelada.');
-  const key=owner+'|'+id;
+  const key=owner+'|'+id+'|'+(snapshot ?? '');
   const running=pending.get(key);
   if (running) {
     running.listeners.add(progress);
-    try {return await running.result;} finally {running.listeners.delete(progress);}
+    if (preview) {
+      if (running.batch.songs.some(t=>t.uri) && !running.batch.until) preview(running.batch);
+      else running.previews.add(preview);
+    }
+    try {return await running.result;} finally {
+      running.listeners.delete(progress);
+      if (preview) running.previews.delete(preview);
+    }
   }
   const listeners=new Set([progress]);
-  const batch:Batch={songs:[],skipped:0,snapshot};
-  const result=readAll(id,signal,row=>{
-    const t=row?.item ?? row?.track;
-    if (t?.type!=='track' || t.is_local || row.is_local) {batch.skipped++;return;}
-    const track=trackId(t) || trackId(t.linked_from), code=normalizeISRC(t.external_ids?.isrc);
-    if (!track && !code) {batch.skipped++;return;}
-    const title=String(t.name || 'Sin título').slice(0,300);
-    const artist=t.artists?.map((a:{name:string})=>a.name).join(', ').slice(0,300) || '';
-    const uri=t.is_playable!==false && /^spotify:track:[a-zA-Z0-9]{22}$/.test(t.uri) ? t.uri : null;
-    const duration=Number.isSafeInteger(t.duration_ms) && t.duration_ms>0 && t.duration_ms<=86400000 ? t.duration_ms : undefined;
-    batch.songs.push({id:track,code,title,artist,uri,duration,name:title+(artist?' · '+artist:'')});
-  },s=>listeners.forEach(fn=>fn(s))).then(async problem=>{
+  const batch:Batch={songs:[],skipped:0,snapshot,omitted:[]};
+  const previews=new Set<Preview>(preview ? [preview] : []);
+  async function load() {
+    const local=await cached<Batch>(id).catch(()=>undefined);
+    const remote=await retrieve<Batch>(owner!,id,local).catch(()=>undefined);
     if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+    const prior=remote?.batch;
+    const now=Date.now();
+    if (reuse && prior && (id==='saved' ? (prior.until ?? 0)>now :
+        !!snapshot && prior.snapshot===snapshot)) {
+      await cache(id,prior).catch(()=>{});
+      return prior;
+    }
+    const probe=reuse && id==='saved' && prior?.history && (prior.full ?? 0)+4*sixHours>now ? prior : undefined;
+    let uncertain=false,unchanged=false;
+    const seen=new Set<string>();
+    const problem=await readAll(id,signal,row=>{
+      const t=row?.item ?? row?.track;
+      const title=String(t?.name || 'Entrada '+(batch.skipped+batch.songs.length+1)).slice(0,300);
+      const skip=(reason:string)=>{batch.skipped++;batch.omitted!.push({title,reason});};
+      if (!t) {uncertain=true; return skip('Spotify no devolvió la pista');}
+      if (t.is_local || row.is_local || String(t.uri).startsWith('spotify:local:')) return skip('Archivo local');
+      if (t.type && t.type!=='track') return skip(t.type==='episode'?'Episodio':'Otro tipo de contenido');
+      const track=trackId(t), code=normalizeISRC(t.external_ids?.isrc);
+      const original=trackId(t.linked_from) || track;
+      if (!track || (id==='saved' && seen.has(original))) uncertain=true;
+      seen.add(original);
+      if (!track && !code) return skip('Falta el identificador de Spotify');
+      const artist=t.artists?.map((a:{name:string})=>a.name).join(', ').slice(0,300) || '';
+      const uri=t.is_playable!==false && track ? 'spotify:track:'+track : null;
+      if (!uri) {
+        const reasons:Record<string,string>={market:'Restricción de región',product:'Restricción de cuenta',explicit:'Filtro de contenido explícito'};
+        const reason=!track ? 'Falta el identificador de Spotify' :
+          Object.prototype.hasOwnProperty.call(reasons,t.restrictions?.reason) ? reasons[t.restrictions.reason] : 'Spotify marca esta versión como no reproducible';
+        batch.omitted!.push({title,reason,url:track?'https://open.spotify.com/track/'+track:undefined});
+      }
+      const image=t.album?.images?.at(-1)?.url;
+      const art=typeof image==='string' && /^https:\/\/i\.scdn\.co\/image\/[a-zA-Z0-9]+$/.test(image) ? image : undefined;
+      const album=String(t.album?.name ?? '').slice(0,180);
+      const duration=Number.isSafeInteger(t.duration_ms) && t.duration_ms>0 && t.duration_ms<=86400000 ? t.duration_ms : undefined;
+      const added=Date.parse(row.added_at);
+      batch.songs.push({id:track,original:original!==track ? original : undefined,
+        added:Number.isFinite(added)?added:undefined,code,title,artist,uri,duration,album,art,name:title+(artist?' · '+artist:'')});
+    },s=>{
+      listeners.forEach(fn=>fn(s));
+    },()=>{
+      if (previews.size && batch.songs.some(t=>t.uri)) {
+        previews.forEach(fn=>fn(batch));
+        previews.clear();
+      }
+    },(items,total)=>{
+      if (id!=='saved') return false;
+      batch.total=total;
+      batch.head=JSON.stringify(items.map(row=>{
+        const song=row?.item ?? row?.track;
+        return [trackId(song),row?.added_at,song?.is_playable,song?.restrictions?.reason];
+      }));
+      unchanged=!!probe && total!=null && total===probe.total && batch.head===probe.head && !uncertain;
+      return unchanged;
+    });
+    if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+    if (unchanged && probe) {
+      const hit={...probe,until:Math.min(Date.now()+sixHours,probe.full!+4*sixHours)};
+      await cache(id,hit).catch(()=>{});
+      return hit;
+    }
     batch.problem=problem;
-    if (!problem) await cache(id,batch).catch(()=>{});
+    if (!problem) {
+      batch.until=Date.now()+sixHours;
+      if (remote && !uncertain) {
+        try {
+          if (!await share(owner!,id,batch,remote,signal)) {
+            const latest=await retrieve<Batch>(owner!,id);
+            if (latest?.batch && !signal.aborted && owner===identity()?.owner) {
+              await cache(id,latest.batch).catch(()=>{});
+              return latest.batch;
+            }
+            throw new Error('Actualización pendiente.');
+          }
+        } catch {
+          batch.history=prior?.history;
+          batch.version=undefined;
+          batch.revision=undefined;
+        }
+      } else batch.history=prior?.history ?? local?.history;
+      if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
+      await cache(id,batch).catch(()=>{});
+    }
     return batch;
-  }).catch(async error=>{
+  }
+  const result=load().catch(async error=>{
     if (error instanceof SpotifyError && [403,404].includes(error.status) && owner===identity()?.owner)
       await cache(id,null).catch(()=>{});
     throw error;
   }).finally(()=>pending.delete(key));
-  pending.set(key,{result,listeners});
+  pending.set(key,{result,listeners,batch,previews});
   return result;
 }
 
-export async function openMusic(choice:List|undefined,progress:(s:string)=>void,signal:AbortSignal) {
+let updating:string|undefined;
+export async function syncSaved(owner:string,revision:string) {
+  if (updating || !canSync()) return;
+  updating=revision;
+  try {
+    const hit=await cached<Batch>('saved');
+    if (!hit || hit.revision===revision || pending.has(owner+'|saved|')) return;
+    const remote=await retrieve<Batch>(owner,'saved');
+    if (remote?.batch?.revision===revision && owner===identity()?.owner &&
+      (await cached<Batch>('saved'))?.revision===hit.revision) {
+      await cache('saved',remote.batch);
+    }
+  } finally {updating=undefined;}
+}
+
+export async function warmSaved(signal:AbortSignal, progress:(text:string)=>void, force=false) {
+  const hit=await cached<Batch>('saved').catch(()=>undefined);
+  if (!force && (hit?.version || hit?.history) && (hit?.until ?? 0)>Date.now()) return;
+  const batch=await tracksFor('saved',undefined,signal,progress,!force);
+  if (batch.problem) throw new Error(batch.problem);
+}
+
+export async function openMusic(choice:List|undefined,progress:(s:string)=>void,signal:AbortSignal,
+  fresh:false|'remote'|'spotify'=false,preview?:(music:ReturnType<typeof toMusic>)=>void) {
   const owner=identity()?.owner;
   const id=choice?.id ?? 'saved';
   progress('Abriendo tu música…');
-  const hit=await cached<Batch>(id).catch(()=>undefined);
+  const hit=fresh ? undefined : await cached<Batch>(id).catch(()=>undefined);
   let batch=hit;
   if (!hit && !canSync()) throw new Error(waitReason()+'. Esta lista todavía no está guardada. Revisa Sincronización.');
   if (!hit || (canSync() && choice?.snapshot && choice.snapshot!==hit.snapshot)) {
     progress('Cargando desde Spotify…');
-    batch=await tracksFor(id,choice?.snapshot,signal,progress);
+    batch=await tracksFor(id,choice?.snapshot,signal,progress,fresh!=='spotify',
+      preview ? partial=>preview(toMusic(partial)) : undefined);
   }
   if (!batch || batch.problem) throw new Error('La lista cambió durante la lectura. Actualiza e inténtalo de nuevo.');
   if (signal.aborted || owner!==identity()?.owner) throw new Error('Lectura cancelada.');
   progress('Preparando tu cola…');
   const known=batch.songs.some(t=>!t.code) ? await cached<Map<string,string>>('codes').catch(()=>undefined) : undefined;
+  return toMusic(batch,known);
+}
+
+function toMusic(batch:Batch,known?:Map<string,string>) {
   const tracks=batch.songs.flatMap(t=>t.uri ? [{
-    title:t.title,artist:t.artist || 'Desconocido',recording_id:t.code ?? known?.get(t.id) ?? null,spotify_uri:t.uri,
-    tags:[], tempo:null,loudness:null,audio_url:null,source_url:null,license:null,seconds:null,
+    art:t.art,album:t.album,title:t.title,artist:t.artist || 'Desconocido',recording_id:t.code ?? known?.get(t.id) ?? null,spotify_uri:t.uri,
+    tags:[], tempo:null,loudness:null,audio_url:null,source_url:null,license:null,seconds:t.duration ? Math.round(t.duration/1000) : null,
   }]:[]);
-  return {tracks,unavailable:batch.skipped+batch.songs.length-tracks.length};
+  return {tracks,omitted:batch.omitted ?? [],unavailable:batch.skipped+batch.songs.length-tracks.length};
 }
 
 async function dateGaps(owner:string, gaps:Recording[], complete:boolean, signal:AbortSignal) {
@@ -196,6 +322,7 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
     await cache('lists',choices).catch(()=>{});
     await pruneCache(new Set(['lists','saved','codes',...lists])).catch(()=>{});
   }
+  const allowShared=!supplied && (incremental || !(await nextScan()));
   let unchanged=0;
   for (const [i,source] of sources.entries()) {
     if (signal.aborted) throw new Error('Lectura cancelada.');
@@ -204,8 +331,9 @@ async function scan(signal:AbortSignal, progress:(text:string)=>void, incrementa
     progress(label);
     try {
       const hit=incremental && source.snapshot ? await cached<Batch>(source.id).catch(()=>undefined) : undefined;
-      const reuse=hit && source.snapshot===hit.snapshot;
-      const batch=reuse ? hit : await tracksFor(source.id,source.snapshot,signal,msg=>progress(label+' · '+msg));
+      const reuse=hit?.version && source.snapshot===hit.snapshot;
+      const batch=reuse ? hit : await tracksFor(source.id,source.snapshot,signal,msg=>progress(label+' · '+msg),
+        allowShared);
       if (reuse) unchanged++;
       source.songs=batch.songs;
       source.problem=batch.problem;
@@ -342,7 +470,7 @@ export function watchLibrary(notify:(text:string)=>void,onLists:(lists:List[],fr
         notify('Pausa de Spotify · Reintento a las '+new Date(retryAt).toLocaleTimeString('es'));
         return;
       }
-      if (!trigger && due>Date.now() && (fresh || await localLists)) {
+      if (!trigger && due>Date.now() && (fresh || await localLists) && (await cached<Batch>('saved'))?.version) {
         wait=due-Date.now();
         notify('Próxima revisión automática · '+new Date(due).toLocaleString('es'));
         return;

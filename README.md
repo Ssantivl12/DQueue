@@ -24,6 +24,41 @@ Solo puede cambiarse por indicación explícita del usuario. Una
 
 [Página de descarga](https://dqueue.salguerosantiago.dev/) · [Código en GitHub](https://github.com/Ssantivl12/DQueue)
 
+## Escuchar en la web
+
+La web funciona **solo con Spotify**. Puedes usarla en el navegador del PC
+sin dar acceso a tus archivos. El audio suena en la pestaña de DQueue con
+una cuenta autorizada de Spotify Premium. Puedes dejar Spotify Desktop cerrado.
+
+1. Abre [DQueue Web](https://dqueue.salguerosantiago.dev/web/) desde cualquier PC.
+   No necesitas instalar nada ni iniciar un servidor.
+2. Pulsa **Conectar Spotify** y autoriza la reproducción en el navegador.
+3. Abre **Mis me gusta** o busca una playlist. Pulsa una canción para empezar
+   o usa **+** para darle prioridad. En una pantalla amplia, la biblioteca y
+   la cola quedan a ambos lados de la lista. Los cambios de cola se aplican
+   automáticamente a partir de la próxima canción.
+
+Conecta la misma cuenta en **Android 0.15.0 o posterior**. La biblioteca
+carga en segundo plano. Puedes elegir una canción de **Mis me gusta** desde
+la primera página. Si otra instalación ya leyó la lista, DQueue puede reutilizar
+sus metadatos temporales. **Ver entradas omitidas** detalla los
+motivos cuando Spotify restringe una versión o entrega una entrada incompleta.
+
+Pulsa el **reloj** junto a una lista para ver sus últimas altas y bajas. La
+primera lectura completa crea un mapa cifrado por cuenta y lista. El mapa
+sobrevive al cierre de sesión y al reinicio del servidor. En **Mis me gusta**,
+DQueue puede comprobar la primera página y el total antes de volver a leer el
+resto. **Actualizar biblioteca** fuerza una revisión completa de los favoritos.
+Las bajas llevan la fecha de detección.
+
+**Retomar cola** recupera
+la selección sin iniciar audio. **Tomar el control** cambia qué dispositivo puede
+manejar Spotify y editar la cola. Ambas sesiones siguen abiertas. Las valoraciones
+personales se sincronizan con conexión. Los archivos locales se quedan en Android.
+En un PC compartido, desconecta DQueue y cierra también tu sesión de Spotify.
+
+Consulta la [configuración de Spotify y los controles](docs/ESCRITORIO.md).
+
 ## Empezar a escuchar
 
 1. [Descarga la APK](https://dqueue.salguerosantiago.dev/) para Android 8 o posterior.

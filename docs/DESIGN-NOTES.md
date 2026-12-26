@@ -7,6 +7,19 @@ These working notes record decisions made after the protected
 
 ## Current activity
 
+### December 26 · Browser playback and direct queue control
+
+The listener chose DQueue as the default web player even with Spotify Desktop
+open. Queue changes must take effect without a separate send action on every
+client. This implementation covers the browser. Android playback is deferred.
+The browser registers a Spotify Web Playback SDK device and addresses one
+track to it at a time. The next selection uses the latest DQueue order when
+the SDK reports completion. The implementation infers completion from a paused
+state at the duration or a rewind with evidence of completion. This can leave
+a gap between tracks and depends on the browser delivering state changes.
+The [browser checks](../scripts/check_web.py) simulate Spotify events. Real
+listening still needs confirmation of transitions and perceived effort.
+
 ### December 16 · Independent playback and evaluation
 
 The listener requested work on gaps outside connection and live testing.

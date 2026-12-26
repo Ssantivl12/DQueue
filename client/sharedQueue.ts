@@ -1,0 +1,101 @@
+import type {Session} from './App';
+import {canSync,identity,inApk,queueState,watchNetwork} from './androidSpotify';
+import {syncSaved} from './libraryCoverage';
+import {fingerprints,uid} from './phoneQueue';
+
+export type QueueKey={source:string;order:string};
+export type Snapshot=QueueKey & Pick<Session,'id'|'revision'|'pass_number'|'current_id'|'direction'|
+  'manual_queue'|'upcoming'|'anchor'|'skips'|'rejected'> & {past:number[];size:number};
+
+export async function sourceKeys(owner:string, ids:string[]) {
+  return fingerprints(ids,undefined,'playlist|'+owner);
+}
+
+export async function identify(s:Session, owner:string, list:string) {
+  const source=(await sourceKeys(owner,[list])).get(list)!;
+  const bytes=new TextEncoder().encode(source+'|'+s.tracks.map(t=>t.spotify_uri).join('|'));
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  const order=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  s.queueKey={source,order};
+}
+
+function snapshot(s:Session):Snapshot {
+  const {id,revision,pass_number,current_id,direction,manual_queue,upcoming,anchor,rejected,skips}=s;
+  return {...s.queueKey!,id,revision,pass_number,current_id,direction,manual_queue,upcoming,
+    anchor,rejected,skips,size:s.tracks.length,past:s.history.map(h=>h.id)};
+}
+
+export function restore(s:Session,q:Snapshot):Session {
+  if (s.queueKey?.source!==q.source || s.queueKey.order!==q.order || s.tracks.length!==q.size)
+    throw new Error('La playlist cambió. Vuelve a abrirla para iniciar otra cola.');
+  return {...s,id:q.id,revision:q.revision,pass_number:q.pass_number,current_id:q.current_id,
+    manual_queue:q.manual_queue,upcoming:q.upcoming,direction:q.direction,anchor:q.anchor ?? undefined,
+    rejected:q.rejected ?? undefined,skips:q.skips,history:q.past.map(id=>({id,action:'finished'}))};
+}
+
+// Serialize reads and writes. A stale device must not replace a newer order on reconnect.
+export function follow(owner:string,control:(blocked:boolean)=>void,
+  receive:(queue:Snapshot|null,conflict:boolean,remote:boolean)=>void) {
+  const storage=inApk ? localStorage : sessionStorage;
+  const key='dqueue-device-'+owner;
+  const device=storage.getItem(key) || uid();
+  storage.setItem(key,device);
+  let seenSaved:string|undefined;
+  let stopped=false,running=false,again=false,version:number|undefined,pending:Snapshot|undefined;
+  let timer:ReturnType<typeof setTimeout>;
+  const valid=()=>!stopped && identity()?.owner===owner;
+  async function refresh() {
+    if (!valid() || !canSync()) return;
+    if (running) {again=true;return;}
+    running=true;
+    clearTimeout(timer);
+    try {
+      do {
+        again=false;
+        const sending=version===undefined ? undefined : pending;
+        const reply=await queueState(owner,{device,base:version ?? 0,queue:sending});
+        if (!valid()) return;
+        if (!Number.isSafeInteger(reply.version) || reply.version<0) throw new Error();
+        control(reply.blocked);
+        if (reply.saved && reply.saved!==seenSaved) {
+          seenSaved=reply.saved;
+          void syncSaved(owner,reply.saved).catch(()=>{seenSaved=undefined;});
+        }
+        const changed=version!==reply.version;
+        version=reply.version;
+        const conflict=!!sending && !reply.accepted;
+        if (sending===pending || conflict) pending=undefined;
+        if (conflict || (changed && !pending)) receive(reply.queue,conflict,!sending || conflict);
+      } while (valid() && canSync() && (again || pending));
+    } catch {
+      if (valid()) timer=setTimeout(refresh,15000);
+    } finally {running=false;}
+  }
+  const release=watchNetwork(refresh);
+  void refresh();
+  return {
+    refresh,
+    async claim(take=false) {
+      const reply=await queueState(owner,{device,action:take?'take':'claim'},true);
+      if (!valid()) throw new Error('Sesión cerrada.');
+      control(reply.blocked);
+      if (reply.blocked) throw new Error('Toma el control para cambiar la cola o reproducir aquí.');
+      if (take || version===undefined) {
+        version=reply.version;
+        pending=undefined;
+        receive(reply.queue,false,take);
+      }
+    },
+    async relinquish() {
+      // Android can sign out offline. Reuse its per-account device ID on the next login.
+      if (!inApk) storage.removeItem(key);
+      if (navigator.onLine) await queueState(owner,{device,action:'release'},true);
+    },
+    publish(s:Session) {
+      if (!s.queueKey || !valid()) return;
+      pending=snapshot(s);
+      void refresh();
+    },
+    stop(){stopped=true;clearTimeout(timer);release();},
+  };
+}

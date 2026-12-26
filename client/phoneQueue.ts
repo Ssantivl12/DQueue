@@ -15,12 +15,14 @@ export function normalizeISRC(value:unknown) {
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(code) ? code : null;
 }
 let catalog: Promise<Uint8Array> | undefined;
+export let indexReady=false;
 
 export async function index() {
   if (!catalog) catalog = fetch('/catalog.bin').then(async r => {
     if (!r.ok) throw new Error('Falta el catálogo de la APK.');
     const bytes = new Uint8Array(await r.arrayBuffer());
     if (!bytes.length || bytes.length % 21) throw new Error('Catálogo incompleto.');
+    indexReady=true;
     return bytes;
   }).catch(error=>{catalog=undefined; throw error;});
   return catalog;

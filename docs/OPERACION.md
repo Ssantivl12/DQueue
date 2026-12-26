@@ -33,6 +33,27 @@ exclusivo de loopback. La herramienta de investigación espera el servicio en
 el puerto 4190, el código en `/srv/apps/dqueue/current`, el entorno en
 `/srv/apps/dqueue/venv` y las bases en `/srv/apps/dqueue/data`.
 
+## Web pública
+
+Sirve el `index.html` exportado por Expo en `/web/` y conserva las rutas
+absolutas `/_expo/`, `/assets/` y `/catalog.bin` del mismo build de Android.
+El índice musical es el de `assets/catalog.bin` de la APK. No publiques el
+directorio del proyecto. Desactiva los registros de consultas en el retorno
+OAuth y usa `Referrer-Policy: no-referrer`. Autoriza conexiones al propio origen
+y a `https://api.spotify.com`. Permite las imágenes de `https://i.scdn.co`.
+En el HTML de la web añade `https://sdk.scdn.co/spotify-player.js` a
+`script-src` y `frame-src https://sdk.scdn.co/embedded/` a la política
+de contenido. El reproductor de Spotify necesita contenido protegido y audio
+en su marco. Conserva el resto de las restricciones y verifica que Chrome
+cargue el script y el marco sin errores de política. La página de descarga
+y la APK mantienen sus políticas independientes.
+Usa caché inmutable solo para los archivos con huella en `/_expo/` y `/assets/`.
+La ruta `/api/mobile/library` requiere POST y OPTIONS con un límite de 6 MiB.
+Mantén las respuestas autenticadas fuera de la caché HTTP. El cliente reconoce el origen de producción.
+Para el canje web envía `platform: "web"` con el código y el verificador.
+El servidor elige el retorno desde una lista fija. Conserva el Client ID y
+el archivo privado para que Android y web identifiquen la misma cuenta.
+
 ## Contrato móvil
 
 Las rutas de la tabla son relativas a `/api/mobile`. La configuración y el

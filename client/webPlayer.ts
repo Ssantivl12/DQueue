@@ -1,0 +1,164 @@
+// The SDK lives in the browser. Only this tab's ready event supplies a playback target.
+type State = {
+  paused:boolean; position:number; duration:number;
+  track_window:{current_track:{uri:string};previous_tracks:{uri:string}[]};
+};
+type Player = {
+  connect():Promise<boolean>;
+  disconnect():void;
+  activateElement():Promise<void>;
+  getCurrentState():Promise<State|null>;
+  pause():Promise<void>;
+  resume():Promise<void>;
+  addListener(event:'ready',listener:(event:{device_id:string})=>void):void;
+  addListener(event:'player_state_changed',listener:(state:State|null)=>void):void;
+  addListener(event:string,listener:()=>void):void;
+};
+type SDK = {Player:new(options:{
+  name:string;getOAuthToken:(send:(token:string)=>void)=>void;
+})=>Player};
+const browser=globalThis as typeof globalThis & {
+  Spotify?:SDK;onSpotifyWebPlaybackSDKReady?:()=>void;
+};
+let loading:Promise<SDK>|undefined;
+
+function loadSDK() {
+  if (browser.Spotify?.Player) return Promise.resolve(browser.Spotify);
+  if (!loading) loading=new Promise<SDK>((resolve,reject)=>{
+    const script=document.createElement('script');
+    const fail=()=>{
+      clearTimeout(timer);
+      script.remove();
+      loading=undefined;
+      reject(new Error('No se pudo cargar el reproductor de Spotify. Comprueba la conexión y los bloqueadores del navegador.'));
+    };
+    const timer=setTimeout(fail,15000);
+    browser.onSpotifyWebPlaybackSDKReady=()=>{
+      clearTimeout(timer);
+      if (browser.Spotify?.Player) resolve(browser.Spotify);
+      else fail();
+    };
+    script.src='https://sdk.scdn.co/spotify-player.js';
+    script.onerror=fail;
+    document.head.appendChild(script);
+  });
+  return loading;
+}
+
+const reconnect='No se pudo conectar el reproductor de esta pestaña. Vuelve a pulsar reproducir.';
+const authorize='Desconecta y vuelve a conectar Spotify para autorizar la reproducción en DQueue.';
+const autoplay='El navegador bloqueó el audio. Permite el sonido en esta pestaña y pulsa reproducir.';
+
+export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:string)=>Promise<void>,
+  playing:(value:boolean)=>void,finished:()=>void,error:(message:string)=>void) {
+  let player:Player|undefined, ready:Promise<string>|undefined, closed=false;
+  let rejectReady:((reason:Error)=>void)|undefined;
+  let expected='', last:{position:number;time:number}|undefined;
+
+  function reset(reason:string) {
+    rejectReady?.(new Error(reason));
+    rejectReady=ready=undefined;
+    const old=player;
+    player=undefined;
+    expected='';
+    last=undefined;
+    old?.disconnect();
+    playing(false);
+  }
+
+  function changed(state:State|null) {
+    if (!expected) return;
+    if (!state || state.track_window.current_track?.uri!==expected) {
+      if (last) {last=undefined;playing(false);}
+      return;
+    }
+    if (!state.paused) {
+      last={position:state.position,time:performance.now()};
+      playing(true);
+      return;
+    }
+    playing(false);
+    // Spotify can report the end at the duration or rewind a completed single track to zero.
+    // Do not advance on a normal pause, an initial paused state or a duplicate end event.
+    const end=last && state.duration>0 && (state.position>=state.duration ||
+      (state.position===0 && (state.track_window.previous_tracks?.at(-1)?.uri===expected ||
+        last.position+performance.now()-last.time>=state.duration-1000)));
+    last=undefined;
+    if (end) {expected='';finished();}
+  }
+
+  function connect() {
+    if (closed) return Promise.reject(new Error('Sesión cerrada.'));
+    if (ready) return ready;
+    ready=loadSDK().then(sdk=>new Promise<string>((resolve,reject)=>{
+      if (closed) return reject(new Error('Sesión cerrada.'));
+      const instance=player=new sdk.Player({name:'DQueue Web',getOAuthToken:send=>{
+        void token().then(value=>{if (instance===player) send(value);}).catch(()=>fail(authorize));
+      }});
+      const timeout=setTimeout(()=>fail(reconnect),15000);
+      rejectReady=reason=>{clearTimeout(timeout);reject(reason);};
+      function fail(message:string) {
+        if (instance!==player) return;
+        reset(message);
+        error(message);
+      }
+      instance.addListener('ready',({device_id})=>{
+        if (instance!==player) return;
+        if (!device_id) return fail(reconnect);
+        clearTimeout(timeout);
+        rejectReady=undefined;
+        resolve(device_id);
+      });
+      instance.addListener('not_ready',()=>fail(reconnect));
+      instance.addListener('initialization_error',()=>fail('Activa la reproducción de contenido protegido en el navegador y recarga DQueue.'));
+      instance.addListener('authentication_error',()=>fail(authorize));
+      instance.addListener('account_error',()=>fail('Necesitas Spotify Premium para reproducir en DQueue.'));
+      function interrupted(message:string) {
+        if (instance!==player) return;
+        last=undefined;
+        playing(false);
+        error(message);
+      }
+      instance.addListener('autoplay_failed',()=>interrupted(autoplay));
+      instance.addListener('playback_error',()=>interrupted('Spotify no pudo reproducir esta pista. Prueba otra canción.'));
+      instance.addListener('player_state_changed',state=>{if (instance===player) changed(state);});
+      void instance.connect().then(ok=>{if (!ok) fail(reconnect);}).catch(()=>fail(reconnect));
+    })).catch(reason=>{if (!player) ready=undefined;throw reason;});
+    return ready;
+  }
+
+  void connect().catch(reason=>{if (!closed) error(reason.message);});
+  return {
+    // Must run in the click/keyboard handler before the first asynchronous queue claim.
+    activate() {
+      if (player) void player.activateElement().catch(()=>error(autoplay));
+      else void connect().catch(()=>{});
+    },
+    async play(uri:string) {
+      const device=await connect();
+      const target=player;
+      if (!target) throw new Error(reconnect);
+      expected=uri;
+      last=undefined;
+      try {await start(uri,device);}
+      catch (reason) {
+        if (target===player) reset(reconnect);
+        throw reason;
+      }
+      if (target!==player) throw new Error(reconnect);
+    },
+    async pause() {
+      last=undefined;
+      if (expected) await player?.pause();
+    },
+    async toggle(uri:string) {
+      const target=player;
+      const state=target && expected===uri && await target.getCurrentState();
+      if (!target || target!==player || !state || state.track_window.current_track?.uri!==uri) return false;
+      if (state.paused) await target.resume();
+      else {last=undefined;await target.pause();}
+      return true;
+    },
+    close() {closed=true;reset('Sesión cerrada.');},
+  };
+}

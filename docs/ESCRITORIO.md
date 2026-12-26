@@ -1,185 +1,173 @@
-# DQueue en el navegador
+# DQueue Web
 
-## Ejecutar
+La web se conecta exclusivamente a Spotify. El navegador calcula la cola con
+el mismo motor que Android. El [Web Playback SDK de Spotify](https://developer.spotify.com/documentation/web-playback-sdk/)
+convierte la pestaña en el reproductor **DQueue Web**. Spotify Desktop puede
+estar abierto o cerrado.
 
-Necesitas Python 3.11 o posterior, uv, Node.js 24, npm y ffmpeg. Ejecuta
-desde la raíz del proyecto. La preparación de la demo requiere conexión.
+## Abrir desde cualquier PC
 
-```bash
-uv sync --locked
-uv run --locked python scripts/prepare_demo.py
-npm --prefix client ci
-npm --prefix client run build:web
-uv run --locked uvicorn dqueue.main:app --host 127.0.0.1 --port 8000
-```
+Entra en [DQueue Web](https://dqueue.salguerosantiago.dev/web/).
 
-Abre [DQueue](http://127.0.0.1:8000/) o la [documentación de la API](http://127.0.0.1:8000/docs).
-Pulsa una pista de **Contrastes**, añade otra con **+** o cambia la dirección
-desde el reproductor. La sesión de prueba se guarda localmente en SQLite.
-Las valoraciones de pista y de transición se guardan por separado.
+1. Entra con **Conectar Spotify** y autoriza el acceso a tu biblioteca y la
+   reproducción en el navegador. Usa una cuenta autorizada con Premium.
+   La autorización se abre en una ventana aparte. Si el navegador la bloquea,
+   DQueue usa la misma pestaña. Spotify puede pedirte confirmación.
+2. Abre **Mis me gusta** o una playlist. Pulsa una pista o el botón de
+   reproducción de una lista para escucharla aquí. Abrir la web o consultar
+   la biblioteca deja intacto lo que ya suene en otro dispositivo.
+3. Añade pistas con **+** o cambia la dirección con **Más calma** y
+   **Más energía**. DQueue aplica el nuevo orden al avanzar. La canción
+   actual mantiene su posición y, si está en pausa, se queda en pausa.
+4. Usa **Desconectar** para cerrar la conexión de DQueue. Para cambiar de
+   cuenta, cierra también la sesión del sitio de Spotify.
 
-Usa esta API en loopback para una sola persona. `DQUEUE_DB` cambia la ruta
-predeterminada `data/dqueue.sqlite3`. `DQUEUE_CORS_ORIGINS` admite orígenes
-separados por comas. `DQUEUE_SPOTIFY_REDIRECT` permite configurar un retorno
-distinto si también lo registras en Spotify. Las variables se leen del entorno
-del proceso. Las opciones `EXPO_PUBLIC_*` aparecen en el cliente compilado.
+Mantén abierta la pestaña. DQueue pide una pista a la vez al identificador
+del reproductor de esa pestaña. Al finalizar, consulta la cola actual y da
+prioridad a las canciones añadidas por ti. Puede haber una breve pausa
+entre pistas mientras Spotify inicia la siguiente. La barra espaciadora
+reproduce o pausa cuando el foco está fuera de un campo o botón.
 
-Para desarrollar el cliente, ejecuta `npm --prefix client run web`. El código
-también apunta al emulador Android mediante `10.0.2.2:8000`. Configura
-`EXPO_PUBLIC_API_URL` si necesitas otra URL de la API en desarrollo.
+Al actualizar desde la versión anterior, vuelve a conectar tu cuenta para
+autorizar los [permisos del reproductor](https://developer.spotify.com/documentation/web-playback-sdk/howtos/web-app-player).
+Si el navegador bloquea el sonido, permite el audio y el contenido protegido
+para este sitio y pulsa reproducir. Si se pierde la conexión, vuelve a pulsar
+reproducir para conectar esta pestaña de nuevo.
 
-Para probar la web desde el navegador de un Android conectado por USB, puedes
-usar `./scripts/android_usb.ps1` con ADB autorizado. La APK ejecuta su propia
-cola y funciona independientemente de este servidor.
+## Bibliotecas grandes
 
-## Cómo aprende DQueue
+La web abre la biblioteca mientras consulta las playlists y **Mis me gusta**.
+Puedes reproducir desde la primera página. La búsqueda y la selección automática
+usan las canciones disponibles hasta que llegue el resto. La cola se comparte
+cuando está definido el orden completo. El índice de audio se carga en paralelo.
+La sincronización puede continuar con la pestaña oculta mientras el navegador
+la mantenga activa. **Actualizar biblioteca** vuelve a consultar Spotify.
+Para ver la lista actualizada, vuelve a abrirla desde la biblioteca.
 
-Elige cualquier canción. El grafo busca entre las que quedan y respeta tu
-cola manual. En **Similares** puedes ver hasta cinco vecinas de la actual.
-La barra mide cercanía musical según los datos disponibles. Una transición
-que te gusta puede unir dos canciones muy distintas.
+Si una pista tiene un ID de Spotify válido, DQueue puede construir su URI aunque
+no venga en la respuesta. El detalle de entradas omitidas distingue archivos
+locales, episodios, datos incompletos y restricciones comunicadas por Spotify.
+Cuando se conoce el ID, puedes abrir la versión en Spotify para comprobarla.
 
-En **Contrastes** o en una lista independiente sin URI de Spotify puedes hacer lo siguiente.
+## Pasar del teléfono al PC
 
-- En **Similares**, marca **Tranquila** o **Intensa**. La cola automática se
-  actualiza. **Automática** quita tu corrección. Se reutiliza la etiqueta
-  cuando coincide el identificador de la grabación.
-- En **Mis ambientes** puedes poner varios nombres separados por comas, como
-  «fiesta latina, carretera». Dos temas igual de bailables pueden encajar en
-  sesiones distintas. El grafo combina el estilo musical con los ambientes
-  que asignaste. Vacía el campo y guarda para quitar esa corrección.
-- En **Valorar**, indica si encajó en ese punto. DQueue distingue A → B
-  de B → A y recuerda la dirección musical. Saltar significa «ahora no».
-  Dos saltos seguidos suavizan la continuidad por un rato. Ninguno resta
-  puntos a la canción en sesiones futuras.
-- **Usar franja horaria** es opcional y viene apagado. El dispositivo comunica
-  madrugada, mañana, tarde o noche a la API local. Tras completar tres
-  grabaciones distintas que elegiste o encolaste en esa franja, DQueue puede
-  ajustar ligeramente **Seguir** en otra pasada. Puedes desactivarlo.
+Usa la misma cuenta y Android 0.15.0 o posterior. Pulsa **Retomar cola**
+para recuperar pista, historial, dirección y orden. Si la lista de Spotify
+cambió, ábrela de nuevo para iniciar otra cola. **Tomar el control** permite
+editar la cola y controlar la reproducción desde aquí. El otro dispositivo
+puede consultarla y conserva su sesión. El traspaso por sí solo no reproduce
+música ni cambia el dispositivo de salida de Spotify.
 
-Consulta los datos locales con `GET /api/sessions/{id}/evidence` en la
-[API](http://127.0.0.1:8000/docs). Desactivar la franja detiene la nueva
-recogida y su uso en los próximos cálculos. `DELETE /api/sessions/{id}`
-borra esa sesión, sus escuchas, valoraciones y las etiquetas que le pertenecen.
-Usa la API en tu equipo de confianza. El historial local es de un solo usuario.
+En la misma cuenta, ambas aplicaciones pueden reutilizar hasta 24 horas
+los datos de las listas leídas por completo. Para playlists se comprueba el
+identificador de versión de Spotify. Cada cliente comprime y cifra los datos
+antes de enviarlos a la caché privada en memoria del servidor. Los archivos
+locales nunca participan. La caché puede perderse al reiniciar el servicio.
 
-## Mi sesión
+### Consultar los cambios
 
-En una playlist independiente abre **Mi sesión** (icono de barras en pantallas
-estrechas). Puedes consultar los datos musicales antes de reproducir. Dos pistas
-son comparables si comparten al menos un tipo de dato, como tempo o estilo.
-El recuento excluye tus etiquetas. Tener identificador no asegura tener datos
-musicales. Cuando no hay evidencia para la intensidad solicitada, el reproductor
-te avisa y continúa con las pistas disponibles.
+El reloj junto a cada lista muestra hasta 100 cambios desde la primera lectura
+completa. Se cuentan canciones únicas de Spotify. Reordenar pistas o borrar una
+de dos copias no cambia el mapa. Una canción restringida con identificador sigue
+contando. La fecha de alta procede de Spotify cuando está disponible. Las bajas
+llevan la hora a la que DQueue confirmó la ausencia. Si caducó el título temporal,
+aparece una huella corta. La web registra las playlists que abres y revisa
+**Mis me gusta** en segundo plano.
 
-Durante la pasada o al terminar, puedes puntuar **satisfacción** y **esfuerzo**
-del 1 al 5. Un resultado favorable combina satisfacción alta y esfuerzo bajo.
-Indica opcionalmente cuántas selecciones automáticas necesitaste corregir.
-Deja el campo vacío si no lo sabes. El cero significa que ninguna necesitó
-corrección. DQueue no deduce correcciones a partir de saltos o cambios de pista.
-Puedes actualizar la valoración hasta iniciar
-otra pasada. Se conserva una por pasada, junto con el número de elecciones
-automáticas al guardar.
+Tras seis horas, si se conserva la lista, la revisión de favoritos compara
+el total y la primera página. Si coinciden, la lectura completa se aplaza
+hasta la siguiente revisión una vez cumplidas 24 horas desde la última completa.
+Un cambio fuera de la primera página que conserve el total puede tardar hasta
+esa revisión. Puedes adelantarla con **Actualizar biblioteca**. Las lecturas
+interrumpidas o con pistas sin identificar dejan intacto el mapa anterior.
 
-El historial independiente también registra la última posición disponible del
-audio local al salir de una pista. Puede faltar y no mide el tiempo escuchado.
-Un reinicio durante la reproducción marca la escucha como interrumpida.
-Eliminar la sesión borra también sus valoraciones por pasada.
+La web guarda la renovación de Spotify en la sesión de la pestaña. Una
+recarga conserva el acceso. Al desconectar se retiran las credenciales y la
+caché de listas de esa cuenta. El navegador puede conservar valoraciones y
+datos de catálogo por cuenta. Usa una ventana privada si compartes el PC.
 
-Dos reglas experimentales ajustan ligeramente la cola automática independiente.
+## Desarrollo local en Windows
 
-- Si una grabación se completó varias veces entre las últimas 50 selecciones
-  identificadas y completadas fuera de esta pasada, cede un poco de prioridad.
-  Las selecciones manuales conservan su orden.
-- Si valoraste tres o más pares distintos entre dos ambientes en la misma
-  dirección musical, DQueue puede usar ese patrón para pares sin valoración.
-  Solo se aplica cuando cada grabación tiene un único ambiente personal.
-  La valoración del par concreto tiene prioridad.
+La variante local permite probar Spotify de forma aislada, sin sincronizar con
+Android. Si ya preparaste el proyecto, abre [DQueue.cmd](../DQueue.cmd) para
+iniciar [el servidor local](http://127.0.0.1:8000/). Detén el proceso con Ctrl+C.
 
-La API ofrece `GET` y `POST /api/sessions/{id}/review` para consultar y guardar
-valoraciones. Con una pista activa, `GET /api/sessions/{id}/comparison` calcula
-tres colas automáticas desde la misma posición, sin usar la franja horaria ni
-modificar el orden en reproducción. Devuelve los identificadores de aparición
-para el orden base, con etiquetas y con personalización completa salvo la franja.
-Las sesiones con URI de Spotify quedan fuera de estos dos recursos.
+El servidor local conserva la renovación en memoria. El SDK recibe un token de
+acceso temporal mediante una petición del mismo origen sin caché. Recargar
+la pestaña vuelve a la biblioteca. Reiniciar el servidor requiere conectar
+de nuevo. El servidor web solo publica el cliente, el índice musical y las
+rutas de Spotify. No solicita una carpeta, importa JSON ni abre sesiones
+anteriores de la API privada.
 
-## Escuchar archivos locales
+## Preparar el proyecto por primera vez
 
-En PowerShell, indica una carpeta con archivos propios antes de arrancar la API.
+Necesitas Python 3.11 o posterior, uv, Node.js 24 y npm. Desde la raíz del
+repositorio, ejecuta los siguientes comandos en PowerShell.
 
 ```powershell
-$env:DQUEUE_MUSIC_DIR = [Environment]::GetFolderPath('MyMusic')
-uv run --locked uvicorn dqueue.main:app --host 127.0.0.1 --port 8000
+uv sync --locked
+npm.cmd --prefix client ci
+npm.cmd --prefix client run build:web
+uv run --locked python -m scripts.web
 ```
 
-En **Música local** pulsa **Abrir archivos**. La aplicación recorre esa carpeta
-y sus subcarpetas al abrirlas, en modo de lectura. Admite MP3, FLAC, M4A, WAV,
-OGG y OPUS según los códecs del navegador. Las descargas internas de Spotify
-se reproducen desde su aplicación. La biblioteca local requiere archivos de
-audio accesibles y un navegador en el equipo donde corre la API.
+El último comando equivale al acceso de Windows. Admite `--no-browser` para
+arrancar sin abrir una pestaña. Repite la compilación después de cambiar el
+cliente. Si el índice de Android ya está construido, la web lo utiliza
+directamente desde `client/apk/out/catalog-va.bin`. Para generarlo, sigue la
+[guía del catálogo](CATALOGO.md) y la [preparación del índice](OPERACION.md).
+Sin índice puedes abrir playlists y reproducirlas, con menos información para
+ordenarlas. Los archivos generados quedan fuera de Git.
 
-Al abrir una sesión, un ISRC con coincidencia única y un identificador de
-MusicBrainz que lleven a la misma grabación del catálogo comparten las
-etiquetas personales. Cada aparición conserva su propio reproductor.
+### Conexión de Spotify
 
-## Playlists y canciones guardadas de Spotify
+Al arrancar, el lanzador consulta el identificador público de la aplicación
+en el servicio de DQueue. También puedes definir `DQUEUE_SPOTIFY_CLIENT_ID`
+antes de iniciar la web para usar tu propia aplicación. En el panel de esa
+aplicación debe figurar exactamente esta URI de retorno.
 
-1. Registra una aplicación de Spotify en modo Personal y añade
-   `http://127.0.0.1:8000/api/spotify/callback` como URI de retorno. La cuenta
-   debe reunir los requisitos de Spotify para desarrollo y reproducción.
-2. Inicia FastAPI con `DQUEUE_SPOTIFY_CLIENT_ID` configurado en tu entorno local.
-   El flujo de autorización usa PKCE y necesita el Client ID de la app.
-3. Abre DQueue en `http://127.0.0.1:8000/`, entra en **Spotify**, conecta tu cuenta
-   y elige **Canciones que te gustan** o una playlist. Si tenías una sesión
-   antigua, vuelve a conectar para conceder `user-library-read`. Abre Spotify
-   en un dispositivo activo antes de elegir la primera pista.
+```text
+http://127.0.0.1:8000/api/spotify/callback
+```
 
-Para usar ambas bibliotecas, abre una y en el panel de la otra elige
-**Combinar con esta playlist**. Se crea una sesión nueva con las apariciones
-originales, incluidos duplicados, hasta 10.000. También puedes abrir cada
-biblioteca por separado. En la cola combinada DQueue manda una pista por vez
-a Spotify. Avanza desde DQueue y pulsa **Reproducir** al cambiar de reproductor.
-Esta modalidad experimental aún requiere validar el comportamiento de un
-dispositivo real y las condiciones de la integración.
+Configura la Web API y el Web Playback SDK para la aplicación de Spotify.
+La aplicación necesita el flujo PKCE. No introduzcas un Client Secret.
+Usa la dirección con `127.0.0.1` y mantén el servidor en loopback.
 
-En una lista exclusiva de Spotify, **Reproducir en Spotify** envía la selección
-y las siguientes pistas disponibles, hasta 40 URI por envío. Los controles
-de Spotify permiten pausar, reanudar, retroceder, avanzar y encolar la selección.
-La cola local y el reproductor externo avanzan por separado. Para enviar un
-orden nuevo, vuelve a pulsar **Reproducir en Spotify**. Aún falta sincronizar
-los cambios externos y reponer la cola al llegar al final del envío.
+## API privada para desarrollo
 
-Las sesiones con URI de Spotify viven en memoria y se descartan al desconectar.
-Pueden consultar etiquetas independientes por identidad exacta. No alimentan
-el historial personal ni recogen valoraciones o franjas. Los controles se
-probaron con respuestas simuladas. Queda pendiente la prueba en un dispositivo
-Premium y la revisión del flujo combinado según las
-[condiciones de Spotify](https://developer.spotify.com/terms).
+El [servicio de escritorio](../dqueue/main.py) es independiente. Ofrece
+sesiones experimentales, análisis del catálogo, SQLite y pruebas con una
+carpeta propia por medio de `DQUEUE_MUSIC_DIR`. Solo para desarrollo, puedes
+iniciarlo en otro puerto y consultar su [API](http://127.0.0.1:8001/docs).
 
-Consulta los [cambios de acceso](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026),
-[playlists](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items),
-[canciones guardadas](https://developer.spotify.com/personal/documentation/web-api/reference/get-users-saved-tracks),
-[PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow),
-[reproducción](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback)
-y [cola](https://developer.spotify.com/personal/documentation/web-api/reference/add-to-queue).
+```powershell
+uv run --locked uvicorn dqueue.main:app --host 127.0.0.1 --port 8001
+```
 
-## Verificar y retomar
+`DQUEUE_DB` cambia la ruta predeterminada `data/dqueue.sqlite3`. Las
+sesiones independientes admiten valoraciones de satisfacción y esfuerzo,
+etiquetas, ambientes y comparación de colas. Consulta las
+[notas de diseño](DESIGN-NOTES.md) para interpretar los resultados.
 
-```bash
+## Verificar
+
+```powershell
 uv run --locked ruff check dqueue scripts tests
 uv run --locked pytest -q
 uv run --locked python -m scripts.compare
 uv run --locked python -m scripts.compare data/acousticbrainz-example-enriched.json
 node scripts/check_emotion.mjs
-npm --prefix client run typecheck
-npm --prefix client run build:web
+npm.cmd --prefix client run typecheck
+npm.cmd --prefix client run build:web
 uv run --locked --with playwright==1.66.0 python -m scripts.check_web
 ```
 
-El último comando usa Chrome instalado, una base temporal y tres WAV silenciosos.
-Comprueba el avance automático y la valoración en dos anchos de pantalla. No
-requiere tu biblioteca, cuenta ni servidor en ejecución. El comparador está
-pensado para muestras independientes pequeñas. Recorre todos los inicios, indica
-el hash del manifiesto y compara orden original circular, azar, vecino más
-cercano, anticipación de dos pasos y DQueue sin historial. La distancia musical
-es un diagnóstico técnico. Solo la escucha permite valorar satisfacción y esfuerzo.
+La última comprobación abre Chrome a 1280 y 375 píxeles y simula Spotify
+en el límite de red y del SDK. Recorre autorización, selección del dispositivo
+web, pausa, edición de cola, fin de pista, reconexión y desconexión.
+También comprueba el traspaso de
+control, la lectura progresiva de 2.500 entradas y su recuperación sin repetir
+las consultas de canciones a Spotify. También verifica que no estén
+disponibles la demo, los archivos del PC ni las sesiones de escritorio.
+El comparador utiliza muestras de investigación independientes de la biblioteca.

@@ -12,6 +12,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 CALLBACK = "dev.dqueue.app.spotify://callback"
+WEB_CALLBACK = "https://dqueue.salguerosantiago.dev/web/"
 
 
 def _post(data: dict) -> httpx.Response:
@@ -71,12 +72,16 @@ def attach(router: APIRouter, database: Path, client: str, pepper: bytes):
 
     @router.post("/api/mobile/session")
     def session(body: dict):
+        callback = CALLBACK
+        if set(body) == {"code", "code_verifier", "platform"} and body["platform"] == "web":
+            body.pop("platform")
+            callback = WEB_CALLBACK
         if set(body) == {"code", "code_verifier"}:
             if not isinstance(body["code_verifier"], str) or not re.fullmatch(
                 r"[a-zA-Z0-9_.~-]{43,128}", body["code_verifier"]
             ):
                 raise HTTPException(400, "Verificador inválido.")
-            grant = {"grant_type": "authorization_code", "redirect_uri": CALLBACK}
+            grant = {"grant_type": "authorization_code", "redirect_uri": callback}
         elif set(body) == {"refresh_token"}:
             grant = {"grant_type": "refresh_token"}
         else:
@@ -111,6 +116,7 @@ def attach(router: APIRouter, database: Path, client: str, pepper: bytes):
             sessions[hashlib.sha256(token.encode()).digest()] = (now + ttl, path)
         return {
             "owner": owner,
+            "library_key": hmac.digest(pepper, b"library-v1:" + owner.encode(), "sha256").hex(),
             "name": profile.get("display_name") or "Spotify",
             "access_token": access,
             "refresh_token": refresh,

@@ -1,27 +1,34 @@
-export const inApk = /\bDQueueAndroid\/1\b/.test(globalThis.navigator?.userAgent ?? '');
-export const redirectUri = 'dev.dqueue.app.spotify://callback';
+export const hosted = globalThis.location?.origin==='https://dqueue.salguerosantiago.dev';
+export const inApk = !hosted && /\bDQueueAndroid\/1\b/.test(globalThis.navigator?.userAgent ?? '');
+export const redirectUri = hosted ? 'https://dqueue.salguerosantiago.dev/web/' : 'dev.dqueue.app.spotify://callback';
 const base = 'https://dqueue.salguerosantiago.dev/api/mobile/';
 const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean;wifi():boolean};
 type Identity = {owner:string; name:string; refresh:string};
-type Session = {access:string; sync:string; expires:number};
+type Session = {library?:string;access:string; sync:string; expires:number};
 let active:Identity|undefined;
 let tokens:Session|undefined;
 let renewing:Promise<Session>|undefined;
 let closed = false;
 const lifetime = new AbortController();
 
-if (inApk) {
+// Earlier browser grants lack the SDK permissions and cannot gain them by refreshing.
+const webKey='dqueue-web-auth-streaming';
+if (hosted) sessionStorage.removeItem('dqueue-web-auth');
+function readLogin() {
+  return hosted ? sessionStorage.getItem(webKey) : vault.read();
+}
+if (inApk || hosted) {
   localStorage.removeItem('spotify-pkce');
   localStorage.removeItem('spotify-client-id');
   localStorage.removeItem('sync-origin');
   try {
-    const saved = JSON.parse(vault.read() || 'null');
+    const saved = JSON.parse(readLogin() || 'null');
     if (saved && /^[0-9a-f]{64}$/.test(saved.owner) && saved.refresh) active = saved;
   } catch {}
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.12.2';
+export const version = '0.15.0';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -31,7 +38,7 @@ export function setMobileSync(enabled:boolean) {
   window.dispatchEvent(new Event('dqueue-network'));
 }
 export function canSync() {
-  return !!active && !closed && navigator.onLine && !document.hidden && (mobileSync() || vault?.wifi?.()===true);
+  return !!active && !closed && navigator.onLine && (hosted || (!document.hidden && (mobileSync() || vault?.wifi?.()===true)));
 }
 export function waitReason() {
   return !navigator.onLine ? 'Sin conexión' : document.hidden ? 'En pausa' : 'Esperando Wi-Fi';
@@ -73,7 +80,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>16 ? info.version : version;
+    return info.code>19 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -91,6 +98,11 @@ export function watchLogin(listener:(state:LoginState)=>void) {
 }
 
 function save(value: object|null) {
+  if (hosted) {
+    if (value) sessionStorage.setItem(webKey,JSON.stringify(value));
+    else sessionStorage.removeItem(webKey);
+    return;
+  }
   if (!vault?.save(value ? JSON.stringify(value) : ''))
     throw new Error('Android no pudo guardar la sesión de forma segura.');
 }
@@ -116,7 +128,8 @@ async function request(path:string, options:RequestInit, sync=false) {
   }
 }
 
-export async function authorize() {
+export async function authorize(popup?:Window) {
+  if (hosted && active) {location.reload();return;}
   if (active) throw new Error('Cierra la sesión actual primero.');
   const response = await request('config',{});
   if (!response.ok) throw new Error('No se pudo conectar con DQueue.');
@@ -127,11 +140,39 @@ export async function authorize() {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   save({verifier, state, expires: Date.now()+600000});
   const query = new URLSearchParams({
-    client_id, response_type:'code', redirect_uri:redirectUri, state, show_dialog:'true',
+    client_id, response_type:'code', redirect_uri:redirectUri, state, show_dialog:hosted?'false':'true',
     code_challenge_method:'S256', code_challenge:base64url(new Uint8Array(digest)),
-    scope:'playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state',
+    scope:'playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state'+
+      (hosted ? ' user-read-playback-state streaming user-read-email user-read-private' : ''),
   });
-  location.assign('https://accounts.spotify.com/authorize?' + query);
+  const url='https://accounts.spotify.com/authorize?' + query;
+  if (!popup) {location.assign(url);return;}
+  const channel=new BroadcastChannel('dqueue-login-'+state);
+  try {
+    popup.sessionStorage.setItem('dqueue-popup',state);
+    popup.opener=null;
+    const result=await new Promise<string>((resolve,reject)=>{
+      const timeout=setTimeout(()=>{clearInterval(check);reject(new Error('Vuelve a conectar Spotify.'));},600000);
+      const check=setInterval(()=>{
+        if (popup.closed) { clearInterval(check);clearTimeout(timeout);reject(new Error('Se cerró la ventana de Spotify.')); }
+      },1000);
+      channel.onmessage=event=>{
+        clearInterval(check);clearTimeout(timeout);
+        resolve(event.data);
+      };
+      try {popup.location.replace(url);} catch(error) {clearInterval(check);clearTimeout(timeout);reject(error);}
+    });
+    await finishLogin(result);
+  } finally {channel.close();popup.close();}
+}
+
+export async function connectWeb() {
+  if (active) return startWeb();
+  const popup=typeof BroadcastChannel==='undefined' ? null :
+    window.open('about:blank','_blank','popup,width=520,height=760');
+  try {await authorize(popup ?? undefined);}
+  catch(error) {popup?.close();throw error;}
+  return identity();
 }
 
 async function exchange(body:Record<string,string>, expected?:string):Promise<Session> {
@@ -151,19 +192,40 @@ async function exchange(body:Record<string,string>, expected?:string):Promise<Se
   save(next);
   active = next;
   report('connected');
-  return tokens = {access:result.access_token, sync:result.sync_token,
+  return tokens = {library:result.library_key,access:result.access_token, sync:result.sync_token,
     expires:Date.now()+result.expires_in*1000};
 }
 
 export async function finishLogin(query:string) {
   const params = new URLSearchParams(query);
-  const pending = JSON.parse(vault.read() || 'null');
+  const pending = JSON.parse(readLogin() || 'null');
   if (active || !pending?.verifier || pending.state !== params.get('state') || pending.expires<=Date.now())
     throw new Error('El inicio de sesión caducó o no coincide. Inténtalo de nuevo.');
   save(null);
   const code = params.get('code');
   if (!code || params.has('error')) throw new Error('Se canceló el acceso a Spotify.');
-  await exchange({code,code_verifier:pending.verifier});
+  await exchange({code,code_verifier:pending.verifier,...(hosted && {platform:'web'})});
+}
+
+export async function startWeb() {
+  const query=location.search;
+  if (query) history.replaceState(null,'','/web/');
+  const popup=sessionStorage.getItem('dqueue-popup');
+  if (popup && new URLSearchParams(query).get('state')===popup) {
+    sessionStorage.removeItem('dqueue-popup');
+    const channel=new BroadcastChannel('dqueue-login-'+popup);
+    channel.postMessage(query);
+    channel.close();
+    return;
+  }
+  if (active) {
+    try { await session(); }
+    catch (error) {
+      if (loginState==='expired') {save(null);active=undefined;}
+      throw error;
+    }
+  } else if (query) await finishLogin(query);
+  return identity();
 }
 
 async function session() {
@@ -185,11 +247,21 @@ export function disconnect() {
     credentials:'omit',redirect:'error',keepalive:true}).catch(()=>{});
 }
 
+export async function libraryKey() {
+  const key=(await session()).library;
+  if (!key || !/^[0-9a-f]{64}$/.test(key)) throw new Error('Caché no disponible.');
+  return crypto.subtle.importKey('raw',Uint8Array.from(key.match(/../g)!,b=>parseInt(b,16)),
+    'AES-GCM',false,['encrypt','decrypt']);
+}
+
+export const library = (owner:string,key:string,update?:object) => relay(owner,'library',{key,mapped:true,...update});
 export const upload = (owner:string,events:unknown[]) => relay(owner,'events',{events});
+export const queueState = (owner:string,body:object,explicit=false) =>
+  relay(owner,'queue',body,()=>true,explicit);
 export const research = (owner:string,after:number,gaps:unknown[],valid:()=>boolean) => relay(owner,'research',{pool:'recordings-v1',emotion:true,after,gaps},valid);
 export const feelings = (owner:string,after:number,observations:unknown[],coverage?:object) => relay(owner,'feelings',{after,observations,coverage});
 
-export function subscribe(owner:string, wake:()=>void) {
+export function subscribe(owner:string, wake:(queueOnly:boolean)=>void) {
   let stream:AbortController|undefined, retry:ReturnType<typeof setTimeout>, delay=1500, stopped=false;
   const activeNow=()=>!stopped && active?.owner===owner && canSync();
   async function connect() {
@@ -207,7 +279,7 @@ export function subscribe(owner:string, wake:()=>void) {
       if (response.status===401 && tokens===current) tokens=undefined;
       if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) return;
       const reader=response.body.getReader(),decoder=new TextDecoder();
-      let buffer='';
+      let buffer='', queueOnly=false;
       while (activeNow() && !controller.signal.aborted) {
         const result=await reader.read();
         if (result.done) break;
@@ -216,8 +288,12 @@ export function subscribe(owner:string, wake:()=>void) {
         const lines=buffer.split('\n');
         buffer=lines.pop()!;
         if (buffer.length>2048) break;
-        if (lines.some(line=>/^data: (refresh|ready)$/.test(line.trim())) && activeNow()) {
-          wake(); delay=1500;
+        for (const line of lines) {
+          if (line.trim()==='event: queue') queueOnly=true;
+          if (/^data: (refresh|ready)$/.test(line.trim()) && activeNow()) {
+            wake(queueOnly);delay=1500;
+          }
+          if (!line.trim()) queueOnly=false;
         }
       }
     } catch {}
@@ -246,14 +322,14 @@ export function subscribe(owner:string, wake:()=>void) {
   };
 }
 
-async function relay(owner:string, endpoint:string, body:object,valid=()=>true) {
+async function relay(owner:string, endpoint:string, body:object,valid=()=>true,explicit=false) {
   for (let i=0;i<2;i++) {
-    if (!canSync()) throw new Error(waitReason());
+    if (!explicit && !canSync()) throw new Error(waitReason());
     if (active?.owner!==owner || closed) throw new Error('Sesión cerrada.');
     const current = await session();
-    if (!canSync() || active?.owner!==owner || !valid()) throw new Error('Envío cancelado.');
+    if ((!explicit && !canSync()) || active?.owner!==owner || !valid()) throw new Error('Envío cancelado.');
     const response = await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json',
-      Authorization:'Bearer '+current.sync},body:JSON.stringify(body)},true);
+      Authorization:'Bearer '+current.sync},body:JSON.stringify(body)},!explicit);
     if (response.status===401 && !i) {
       if (tokens===current) tokens=undefined;
       continue;
@@ -294,7 +370,7 @@ async function spotify(path:string, method='GET', body?:unknown, signal=lifetime
       : errors[response.status] ?? 'Spotify no pudo completar la solicitud.', wait);
   }
   if (tokens===current) report('connected');
-  if (method === 'GET') return response.json();
+  if (method === 'GET' && response.status!==204) return response.json();
 }
 
 export async function scanPage(id:string, offset:number, signal:AbortSignal) {
@@ -321,7 +397,7 @@ export async function scanPage(id:string, offset:number, signal:AbortSignal) {
 async function pages<T>(path: string, convert: (row: any) => T | undefined, signal?:AbortSignal) {
   const items: T[] = [];
   let unavailable = 0;
-  for (let offset = 0; offset < 10000; offset += 50) {
+  for (let offset = 0; offset < 10000;) {
     const page = await spotify(path + '?limit=50&offset=' + offset,'GET',undefined,signal);
     for (const row of page.items) {
       const item = convert(row);
@@ -329,6 +405,8 @@ async function pages<T>(path: string, convert: (row: any) => T | undefined, sign
       else unavailable++;
     }
     if (!page.next) return {items,unavailable};
+    if (!page.items.length) throw new Error('Spotify no completó la biblioteca.');
+    offset+=page.items.length;
   }
   throw new Error('La lista supera las 10 000 pistas.');
 }
@@ -349,6 +427,16 @@ export async function playlists() {
 }
 
 export const play = (uris: string[]) => spotify('me/player/play','PUT',{uris});
+export const webPlayerToken = async () => (await session()).access;
+export async function playInBrowser(uri:string,device:string) {
+  try {
+    await spotify('me/player/play?device_id='+encodeURIComponent(device),'PUT',{uris:[uri]});
+  } catch (error) {
+    if (error instanceof SpotifyError && error.status===404)
+      throw new Error('Spotify perdió la conexión con esta pestaña. Vuelve a pulsar reproducir.');
+    throw error;
+  }
+}
 export function control(action: 'pause'|'resume'|'next'|'previous'|'queue', uri: string) {
   const command = action === 'resume' ? 'play' : action;
   const suffix = action === 'queue' ? '?uri=' + encodeURIComponent(uri) : '';

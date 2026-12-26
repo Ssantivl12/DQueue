@@ -255,7 +255,8 @@ export async function queueResearch(gaps:Gap[],suggestions?:Map<string,Suggestio
   if (added) syncCatalog();
 }
 
-export function watchResearch(notify:(status:string)=>void, changed:()=>void, checked:(time:string)=>void) {
+export function watchResearch(notify:(status:string)=>void, changed:()=>void, checked:(time:string)=>void,
+  onSignal?:()=>void) {
   const owner=mobile.identity()!.owner;
   let timer:ReturnType<typeof setTimeout>, active=true, running=false, again=false, backoff=3000;
   const current=()=>active && mobile.identity()?.owner===owner;
@@ -356,7 +357,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
     }
   }
   wakeResearch=wake;
-  const unsubscribe=mobile.subscribe(owner,wake);
+  const unsubscribe=mobile.subscribe(owner,queueOnly=>{if (!queueOnly) wake();onSignal?.();});
   const release=mobile.watchNetwork(wake);
   wake();
   return ()=>{
