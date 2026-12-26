@@ -41,6 +41,29 @@ function read<T>(req: IDBRequest<T>) {
 }
 
 const cacheName='spotify-cache';
+export async function playlistArt(ids:string[],edit?:{id:string;design:number}) {
+  const tx=(await db()).transaction('state','readwrite');
+  const state=tx.objectStore('state');
+  const art:Map<string,number>=(await read(state.get('playlist-art'))) ?? new Map();
+  const used=new Set(art.values());
+  let changed=false, next=0;
+  for (const id of ids) {
+    if (art.has(id)) continue;
+    while (used.has(next)) next++;
+    art.set(id,next);
+    used.add(next++);
+    changed=true;
+  }
+  if (edit && art.has(edit.id) && art.get(edit.id)!==edit.design) {
+    if (used.has(edit.design)) throw new Error('Otra playlist ya usa ese diseño. Elige uno diferente.');
+    art.set(edit.id,edit.design);
+    changed=true;
+  }
+  if (changed) state.put(art,'playlist-art');
+  await done(tx);
+  return art;
+}
+
 export async function cached<T>(key:string):Promise<T|undefined> {
   const store=await db();
   const entry=await read(store.transaction(cacheName).objectStore(cacheName).get(key));
