@@ -1,96 +1,77 @@
 # DQueue
 
-DQueue ordena las pistas de una playlist según las canciones que eliges y cómo
-cambia la escucha. La API está hecha en FastAPI y el cliente en React Native con
-Expo. La demo usa audio licenciado de Incompetech, con Spotify como opción de
-importación y reproducción externa.
+DQueue reorganiza la cola de una playlist a partir de la canción que eliges,
+las características de cada pista y tus decisiones durante la escucha.
+Puedes empezar a escuchar sin elegir un ánimo ni configurar una sesión.
 
-## Ejecutar
+<!-- DQueue North Star · Inicio protegido -->
+## 7. El verdadero criterio de éxito
 
-Necesitas uv, Node.js, npm y ffmpeg. Ejecuta desde la raíz del proyecto.
+Para mí, DQueue debería considerarse exitoso cuando puedas empezar una sesión con cualquier canción de tu playlist y comprobar que:
 
-```bash
-uv sync
-uv run python scripts/prepare_demo.py
-npm --prefix client ci
-npm --prefix client run build:web
-uv run uvicorn dqueue.main:app --host 127.0.0.1 --port 8000
-```
+- Necesitas intervenir menos veces.
+- Las siguientes canciones acompañan mejor tu intención.
+- Puedes cambiar de ambiente fácilmente.
+- Sigues escuchando música que normalmente queda olvidada.
+- El sistema mejora conforme lo utilizas.
 
-Abre [DQueue](http://127.0.0.1:8000/) o la [documentación de la API](http://127.0.0.1:8000/docs).
-Pulsa una pista de **Contrastes**, añade otra con **+** o cambia la dirección
-desde el reproductor. La sesión de prueba se guarda localmente en SQLite.
-Las valoraciones de pista y de transición se guardan por separado.
+**La métrica principal debería ser tu satisfacción y el esfuerzo necesario para conseguir la sesión musical que quieres.** La reducción de saltos sería una señal complementaria.
+<!-- DQueue North Star · Fin protegido -->
 
-Para desarrollar el cliente, ejecuta `npm --prefix client run web`. El código
-también apunta al emulador Android mediante `10.0.2.2:8000`. Configura
-`EXPO_PUBLIC_API_URL` si necesitas otra URL de la API. La compilación y prueba
-verificadas aquí corresponden al destino web de React Native.
+Este criterio está protegido por [las instrucciones del proyecto](AGENTS.md).
+Solo puede cambiarse por indicación explícita del usuario. Una
+[prueba](tests/test_north_star.py) detecta cambios en el bloque.
 
-## Usar una playlist de Spotify
+[Página de descarga](https://dqueue.salguerosantiago.dev/) · [Código en GitHub](https://github.com/Ssantivl12/DQueue)
 
-1. Registra una aplicación de Spotify en Development Mode y añade
-   `http://127.0.0.1:8000/api/spotify/callback` como URI de retorno. La cuenta
-   debe reunir los requisitos de Spotify para desarrollo y reproducción.
-2. Inicia FastAPI con `DQUEUE_SPOTIFY_CLIENT_ID` configurado en tu entorno local.
-   El flujo de autorización usa PKCE y necesita el Client ID de la app.
-3. Abre DQueue en `http://127.0.0.1:8000/`, entra en **Spotify**, conecta tu cuenta
-   y elige una playlist propia o en la que colaboras. Abre Spotify en un
-   dispositivo activo antes de pulsar **Reproducir en Spotify**.
+## Empezar a escuchar
 
-El botón envía la pista seleccionada y las próximas que muestra DQueue a
-Spotify mediante Start/Resume Playback. Puedes cambiar la selección en DQueue y
-enviar otro orden deliberadamente. La sincronización automática de los saltos
-realizados en el reproductor externo y la edición en vivo de su cola quedan por
-validar. Las sesiones importadas se mantienen en memoria y se eliminan al
-desconectar. La cobertura depende de cuántos ISRC de la playlist coincidan con
-el catálogo independiente disponible localmente.
+1. [Descarga la APK](https://dqueue.salguerosantiago.dev/) para Android 8 o posterior.
+   Si ya la tienes, instala la actualización encima para conservar tus datos.
+2. Conecta tu cuenta autorizada de Spotify y consulta tu nombre en **Menú → Perfil**.
+3. Pulsa **Reproducir** para escuchar favoritas, toca el botón de una playlist
+   o abre la lista para elegir una canción. La biblioteca se revisa mientras escuchas.
 
-Fuentes: [acceso a playlists](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items),
-[PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow),
-[reproducción](https://developer.spotify.com/documentation/web-api/reference/start-a-users-playback).
+El teléfono calcula la cola sin PC ni USB. Spotify necesita red, una cuenta con
+acceso a la aplicación, Premium y un dispositivo activo para controlar la
+reproducción. Para escuchar sin conexión, vincula tu cuenta e importa archivos
+propios desde **Archivos locales**. DQueue no copia el audio de Spotify.
 
-## Datos propios
+## Cómo decide qué sigue
 
-El [catálogo musical](docs/research/2026-12-03-catalogo-musical.md) documenta las fuentes,
-los cruces por grabación y cómo reproducirlos. Consulta la
-[cobertura del catálogo local](http://127.0.0.1:8000/api/catalog/stats).
+La cola manual tiene prioridad. El motor compara características acústicas,
+etiquetas y transiciones para planificar las siguientes pistas. Conserva
+repeticiones intencionales y canciones sin clasificar. El informe de cobertura
+cuenta grabaciones únicas. Puedes cambiar la dirección o indicar cómo te hace
+sentir una canción. Estas respuestas ajustan únicamente tu experiencia.
 
-El importador acepta CSV con columnas `title,artist`. Para confirmar la
-grabación exacta añade `mbid` o `isrc`; puedes añadir `spotify_uri` como
-referencia de reproducción. El siguiente comando prepara un JSON e incluye
-un informe de cobertura por fila. Para consultar MusicBrainz por ISRC o con
-`--match-titles`, configura `DQUEUE_DATA_CONTACT` con un correo o URL de
-contacto del cliente.
+## Guías
 
-```bash
-uv run python scripts/enrich_playlist.py data/acousticbrainz-example.csv data/acousticbrainz-example.json
-uv run python scripts/enrich_playlist.py mi-playlist.csv data/private/enriched.json --title "Mi playlist"
-```
+| Quiero… | Dónde empezar |
+| --- | --- |
+| Usar la app, cambiar de cuenta o consultar la cobertura | [Android](docs/ANDROID.md) |
+| Ejecutar la web, importar música y probar la API | [Escritorio y pruebas](docs/ESCRITORIO.md) |
+| Preparar los índices musicales o importar un CSV | [Catálogo y licencias](docs/CATALOGO.md) |
+| Completar datos faltantes con Codex u otra IA y revisar las fuentes | [Investigación y publicación](docs/INVESTIGACION.md) |
+| Configurar el receptor, compilar y verificar la APK | [Operación y distribución](docs/OPERACION.md) |
 
-Pega el JSON en **Importar JSON**. Si lo guardas en `data/private/enriched.json`,
-la importación de Spotify también lo consulta para coincidencias exactas por
-ISRC. Las grabaciones ambiguas y las pistas sin características permanecen en
-la lista. Los MBID e ISRC pueden consultarse en
-[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API).
+## Arquitectura y datos
 
-El [manifiesto de Contrastes](data/demo.json) identifica las 16 grabaciones,
-sus fuentes individuales, el enlace de descarga y el hash del original.
-Los extractos de Kevin MacLeod son fragmentos recortados y recodificados bajo
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). El volumen medio se
-mide sobre los extractos, mientras que las etiquetas y los BPM vienen del autor.
-La segunda muestra usa datos [CC0 de AcousticBrainz](https://acousticbrainz.org/).
+| Componente | Responsabilidad |
+| --- | --- |
+| [Cliente React Native y Expo](client/App.tsx) | Comparte interfaz entre la web y la APK. En Android se ejecuta en una [WebView](client/apk/MainActivity.java) con recursos internos. |
+| [Motor móvil](client/phoneQueue.ts) | Calcula la cola en el dispositivo y combina el índice integrado con revisiones del catálogo y [preferencias personales](client/emotion.ts). |
+| [Almacenamiento móvil](client/phoneStore.ts) | Conserva copias locales y cambios por cuenta en IndexedDB. Reintenta la sincronización al recuperar la conexión. |
+| [API de escritorio](dqueue/main.py) | FastAPI sirve la web, el [motor de sesiones](dqueue/sequence.py) y el historial local en SQLite para un usuario. |
+| [Receptor del homelab](dqueue/mobile.py) | Verifica la cuenta y separa sus eventos, respuestas y recuentos del catálogo compartido. |
+| [Catálogo común](dqueue/mobile_research.py) | Agrupa faltantes por huella y distribuye revisiones verificadas. Actualizar datos no requiere una APK nueva. |
+| [Página de descarga](download/index.html) | Ofrece la versión publicada y su comprobante de integridad. La APK firmada se distribuye fuera de Git. |
 
-## Verificar y retomar
-
-```bash
-uv run ruff check dqueue scripts tests
-uv run pytest -q
-uv run python -m scripts.compare
-npm --prefix client run typecheck
-```
+## Diseño y evaluación
 
 El [registro de diseño](docs/DESIGN-NOTES.md) reúne las decisiones, los límites
 de esta primera versión y la evidencia. La [línea base](docs/BASELINE.md)
 conserva el punto de partida. El [glosario](GLOSSARY.md) define los términos
-de la secuenciación.
+de la secuenciación. El [diagnóstico y los antecedentes](docs/research/2026-12-13-diagnostico-y-antecedentes.md)
+comparan el punto de partida con otros sistemas y describen cómo evaluar
+si la personalización reduce tu esfuerzo.

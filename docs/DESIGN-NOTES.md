@@ -1,11 +1,274 @@
 # DQueue design interview
 
-Updated: 2026-12-03 (America/La_Paz)
+Updated: 2026-12-16 (America/La_Paz)
 
 These working notes record decisions made after the protected
 [starting baseline](BASELINE.md). They do not amend that historical record.
 
 ## Current activity
+
+### December 16 · Independent playback and evaluation
+
+The listener requested work on gaps outside connection and live testing.
+The changes below apply to the working tree based on `6ca77f6`, including
+the existing December 14 implementation. The numerical rules are engineering
+choices for evaluation. The listener has not endorsed thresholds or judged
+playback quality. The protected starting record and North Star remain unchanged.
+
+- **Outcome.** The optional session sheet records satisfaction and effort
+  (1–5 each) and optionally a count of automatic choices the listener had to
+  correct. Each review captures the revision and denominator when submitted.
+  An omitted count or zero denominator gives no rate. The ratio is ten times
+  the reported count divided by automatic selections, including any active one.
+  A revision can include selections without proof of playback. Deliberate
+  redirections are excluded by the listener, never inferred from skips.
+- **History.** `graph-v3` saves an optional player position on exit and closes
+  interrupted passes. Existing rows retain their original context. Recent
+  exposure uses the 50 most recently selected identified completions outside
+  the current pass, ordered by insertion. Each repeat after the first adds
+  0.015 cost up to 0.045. The adjustment only affects automatic ranking.
+  No wall-clock timestamp, permanent skip penalty or new external data is used.
+- **Transfer.** For each ordered pair of uniquely labeled personal occasions
+  and direction, average the signed placement ratings within each distinct
+  recording pair, then average those means. With three or more such pairs,
+  apply 0.03 times this mean to unrated transitions between different identified
+  recordings with unambiguous occasions. Exact votes always take precedence.
+  Relabeling or deleting evidence affects subsequent calculations. The read-only
+  comparison endpoint recalculates the eight candidates with no personal data,
+  with labels, and with independent history. It omits time context in all three.
+- **Sparse playlists.** Coverage measures comparable pairs by shared source
+  signal before personal labels. A direction with no supporting candidates
+  is reported. With neither features nor labels, independent ties rotate across
+  passes and after consecutive skips. Unidentified openers initially break ties
+  starting after the opener. This provides variety without claiming mood fit.
+- **Playback.** An end notification could advance the replacement track before
+  it played. The client now requires a playing event for that occurrence.
+  The [web check](../scripts/check_web.py) covers this with disposable audio,
+  skip, review, reload and another pass at 1280 and 375 px in Chrome.
+- **Scale.** On Windows, a single isolated FastAPI TestClient run used repeated
+  demo metadata with distinct synthetic IDs, a temporary database and no
+  catalog. For 2,500 / 10,000 occurrences the initial play action took
+  183 / 725 ms before and 138 / 484 ms after reusing anchor distances and
+  requesting compact updates. Initial play payloads fell from 982,408 /
+  3,935,569 bytes to 274 bytes each. Timing includes JSON decoding. These
+  measurements exclude the network, rendering and realistic session history.
+  The full response remains the default. `?compact=true` omits tracks unless
+  the action adds one. History can still grow with playback.
+
+The [comparator](../scripts/compare.py) uses the supplied manifest without
+catalog enrichment or personal data. It reports its input SHA-256. Each method
+uses every opener, with 30 seeded shuffles per opener. The experimental
+two-step variant considers the three closest candidates and their best
+continuation. It remains offline. Lower distance need not mean higher satisfaction.
+
+| Manifest | Circular | Shuffle | Nearest | Two steps | DQueue |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Contrastes | 0.5408 | 0.6389 | 0.4408 | 0.4840 | 0.4443 |
+| AcousticBrainz enriched JSON | 0.5869 | 0.5690 | 0.5519 | 0.5519 | 0.5550 |
+
+The December 14 offline CSV figures refer to a different enrichment of the
+same five tracks. On Contrastes the next estimate matched calm for 16/16
+openers and energy for 13/16. Neither test measures personal preference.
+Next evidence needed is coverage of a permitted personal sample and matched
+listening sessions measuring satisfaction, effort and recovery after intent
+changes. Live Spotify, mixed playback terms, Android and remote CI remain
+unverified. No personal recordings were used in this work.
+
+### December 14 · Music sources and personal context
+
+The listener chose option A first. Browse, select and redirect music in
+DQueue while Spotify plays it. The longer-term goal is option C, including
+changes from Spotify, headphones or other devices. The listener also wants
+local audio, with an optional combined queue that treats both origins equally.
+The previous open question about where to start the session is resolved.
+
+The listener's example was Daddy Yankee and Black Eyed Peas. Similar energy
+and danceability alone do not establish that two recordings fit the same
+occasion. Style is a soft comparison, independent of perceived intensity.
+The initial heuristic gives comparable styles 35% of the base distance, and
+personal occasions 40% of the final comparison when both sides have them.
+These are experimental values. A shared occasion can bridge genres. No artist
+is hard-coded. The manual queue always wins. The same-artist adjustment is
+disabled across the entire mixed queue to avoid favoring one transport.
+
+**Implemented boundaries.** Saved Spotify tracks and playlists require
+authorization. The web client can open a loopback folder or combine it with
+an external list. The client sends a single track to Spotify for a mixed
+queue and changes transport manually. Playback outside DQueue can still
+diverge. Independent labels can be consulted by exact identity. Mixed sessions
+remain transient and cannot write personal feedback. Live account behavior,
+external synchronization, mobile devices and the combined use under the
+[Spotify Developer Policy](https://developer.spotify.com/policy) are unresolved.
+
+**Reproduction.** See the [native pipeline](CATALOGO.md#descargar-limpiar-y-cruzar-el-catálogo)
+and [current reports](http://127.0.0.1:8000/api/catalog/stats).
+The starter run verified the six MediaEval files and 2,374,897 annotation
+rows for 1,348,190 unique recording MBIDs. Of the 88,816 distinct IDs from the
+AcousticBrainz sample, 50,906 matched a genre source and 31,921 matched more
+than one. In a loopback API check, 2,500 MBIDs deliberately drawn from this
+intersection returned 2,500 styles-bearing occurrences and 2,245 with mood
+tags. That sample cannot predict coverage of the listener's playlists.
+The independent reference build yielded 55,609 annotated Jamendo tracks
+and 1,802 DEAM recordings with 259,997 averaged time points. Missing or
+malformed metadata did not erase otherwise valid annotations. See
+[Jamendo licensing](https://github.com/MTG/mtg-jamendo-dataset#license),
+[DEAM annotations](https://zenodo.org/records/11400122) and the
+[DEAM manual](https://cvml.unige.ch/databases/DEAM/manual.pdf). Use the
+reference sets for noncommercial research and keep their namespaces distinct.
+
+An isolated API instance opened the 16 licensed clips as local files,
+served a partial audio request, saved two personal occasions and advanced
+to a simulated external entry in a 17-entry session. The mixed session
+rejected the evidence endpoint. This verifies selection and data boundaries.
+Spotify credentials are still absent.
+
+**Full run, December 14 at 02:38 in La Paz.** The [verified inputs and
+measurements](research/sources/2026-12-14-catalog-metrics.json) cover 45
+archives and metadata files totaling 53,129,144,009 bytes. The 30 prediction
+shards contained 29,456,829 submissions. The final catalog has 7,564,215
+distinct recording MBIDs. In 1,088,424 cases predictions for at least one
+label fell on both sides of the 0.75 threshold. The median is an estimate,
+and personal corrections take priority. Genre annotations match 1,342,861
+recordings, including 714,481 with more than one source.
+
+MusicBrainz export 20261210-162346 supplied 41,353,006 recording identities
+and 6,398,788 unambiguous ISRCs. The acoustic join covers 1,622,611
+recordings directly by ISRC and 39,088 more via unique redirects. A new
+session uses the resolved acoustic MBID across sources while retaining
+separate playback URLs and occurrences. The labels of an independent
+recording can therefore follow it into a read-only mixed queue.
+
+The local coverage endpoint resolved 694 of 2,500 ISRCs sampled by sorting
+the complete unambiguous index by MD5. This includes 591 with mood tags and
+205 with styles. Two positive controls sampled 2,500 direct matches and
+2,500 redirected matches. Both returned features for every occurrence.
+These samples measure catalog retrieval. They cannot estimate personal
+coverage or satisfaction. The five-row offline import found features for
+all five, styles for two and mean sequence distance 0.4961 versus 0.5472
+over 30 shuffles per opener. This distance uses the ranking heuristic itself.
+The user-facing measure remains satisfaction and effort in real sessions.
+
+### December 13 · Prior decisions
+
+The user designated the [North Star](../README.md#7-el-verdadero-criterio-de-éxito)
+as protected. The primary outcome is satisfaction with the session and the
+effort it took to get there. The user wants a similarity graph informed by
+their own descriptions, unobtrusive learning from context available on the
+phone, and Spotify as a source of playlists and playback controls. The user
+approved proceeding with the personal dataset proposal. Specific signals,
+weights and thresholds below are engineering choices for evaluation.
+
+On December 13, the user clarified the goal of building a personal dataset
+through use. For this listener, songs in their own playlists are already
+liked. A skip means the listener wants to pass that occurrence now. Possible
+reasons include recent overexposure, the current mood, timing or simply a
+momentary choice. The action does not identify the reason or revoke liking.
+This refines Q19, Q24 and Q28. The user wants to label music over time,
+use as much relevant data as possible and improve their actual sessions.
+Monetization is not a priority. Spotify is their only listening platform,
+so do not assume access to a local audio collection.
+
+The [dataset proposal and source checks](research/2026-12-13-diagnostico-y-antecedentes.md#aprendizaje-personal)
+separate those goals from candidate controls, retention rules and experiments.
+Listening data stays local. The user has not authorized exporting it or
+subscribing to paid services.
+
+### Listening with Spotify as the only player
+
+The user endorsed the direction of keeping playback in Spotify while DQueue
+builds a personal understanding of the music. This must work without owning
+audio files or curating a second playlist. The following interaction is a
+proposal. The current Spotify connector still disables learning.
+
+For a first trial, start from a familiar playlist and choose any song in
+DQueue. Preserve the manual queue and use the opening song to suggest what
+follows. If the listener asks for more calm and deliberately chooses B after
+A on several evenings, treat that as weak evidence of a contextual choice.
+Only an explicit correction should replace the listener's description of B.
+An occasional skip cannot identify the reason. A proposed transition or a
+command sent to a player does not establish what the listener heard.
+
+Test whether the listener normally controls the session from DQueue or from
+Spotify and headphones. In the latter case the local sequence can diverge
+from playback. Avoid attaching a judgment to an uncertain track or pair.
+First measure how many versions in one representative playlist can be
+identified from independent sources. Keep ambiguous recordings playable.
+Before enabling a mixed flow, verify the permitted use of each signal and
+the catalog linkage against the [Spotify integration review](research/2026-12-13-diagnostico-y-antecedentes.md#el-problema-de-reproducción).
+If only independently supplied labels are available, measure their effect
+separately. Compare later sessions with the same opener and pool on listener
+satisfaction and effort, including whether a deliberate change was easy.
+
+### Personal graph and evidence, December 13
+
+- **Sequence.** Adapt the nearest-neighbor approach in [Bittner et al.,
+  ISMIR 2017](https://archives.ismir.net/ismir2017/paper/000086.pdf) by growing
+  forward from the listener's choice. Preserve the manual queue, passed
+  occurrences and the rolling eight-song window. Compute distances on demand.
+  The symmetric graph combines the existing distance with 25% perceived
+  intensity difference when a personal label and two estimates are available.
+  Automatic intensity uses directional tags, then a provisional combination
+  of AcousticBrainz loudness and onset rate. Missing evidence is allowed.
+- **Preferences.** A skip passes one occurrence. Two consecutive skips
+  temporarily reduce continuity. Neither supplies a negative vote.
+  In independent sessions, signed placement votes affect later calculations
+  for the same ordered recording pair and direction by
+  `0.18 × sum(votes) / (count + 2)`. Song ratings remain separate.
+  A label changes the automatic window immediately. Placement votes apply
+  when calculating later windows. No personal model weights have been trained.
+- **Context.** The optional client signal is one of four six-hour local
+  periods. No precise location, microphone, contacts or other apps are read.
+  In Seguir, use a bias of at most 0.04 after three distinct identifiable
+  recordings with intensity evidence were chosen or queued and finished in
+  that period outside the current pass. Each recording counts once. Explicit
+  direction overrides the bias. Personal corrections supersede estimates.
+  The web opt-in persists locally. Native opt-in lasts for the app process.
+- **Evidence.** The [SQLite layer](../dqueue/learning.py) preserves the pass,
+  occurrence, previous recording, direction at entry, origin, optional period,
+  estimated energy, outcome, revision and algorithm. A selection is an app
+  event, not proof that audio played. Old votes with unrecoverable context
+  remain available under pass zero and cannot influence transitions.
+  Labels are editable per recording ID, or per occurrence if unidentified.
+  An external addition forks the session in memory so the local data survives.
+- **Spotify.** Playback sessions can read independently labeled recordings
+  by exact identity. They never write listening evidence or use behavioral
+  history. Next, previous, resume, pause and enqueue target the external
+  player. DQueue still needs explicit resubmission to change the sent order.
+  The [integration review](research/2026-12-13-diagnostico-y-antecedentes.md#el-problema-de-reproducción)
+  records restrictions and open feasibility questions.
+
+**Verification.** The web demo exercised audio, switching time context on and off,
+changing neighbors, a skip, and a placement vote in an isolated database.
+Automated tests cover migration, multiple passes, identity, opt-in and mocked
+Spotify controls. On the five public recordings, switching between calm and
+energy changed the next song for 0/5 openers with the original data and
+5/5 with [the enriched sample](../data/acousticbrainz-example-enriched.json).
+On Contrastes it changed 13/16. Run `python -m scripts.compare` with each
+manifest. The [initial review](research/2026-12-13-diagnostico-y-antecedentes.md)
+describes the earlier code at commit `6ca77f6`.
+
+**Windows development check.** Used the shared development guide at
+`%USERPROFILE%\Documents\Docs\Migracion-skills-utils-2026-12-09\entornos\desarrollo\README.md`
+and the subscription model guide for development only. The user prefers
+smaller models for bounded supporting tasks when useful. A focused review used
+GPT-6 Luna at low effort. DQueue has no ChatGPT dependency.
+
+On the December 13 working tree, `uv run --locked ruff check dqueue scripts tests`,
+`uv run --locked pytest -q` (22 passed, one Starlette warning about the test
+client), and `uv run --locked python -m scripts.compare` with the default,
+original AcousticBrainz and enriched examples exited 0. The web commands
+`npm --prefix client run typecheck` and `npm --prefix client run build:web`
+exited 0 using a temporary npm 11.6.2 CLI via Node. Git Bash syntax and
+simulated MusicBrainz release selection and reuse passed without downloading
+the full dump. Both protected baseline files were unchanged.
+
+**Still to measure.** Compare the unpersonalized order, personal labels,
+then placement and time effects on later sessions. For matched openers,
+ask which session was more satisfying and required less effort. Count unwanted
+corrections per ten automatic choices separately from deliberate redirections.
+Check new directions and the return of rarely heard tracks. These need actual
+listener evidence. No personal repertoire, live device or Android run was
+available for this check.
 
 On December 3, the user authorized obtaining and processing data and developing
 DQueue with FastAPI and React Native for UI. See the [implementation record](#first-implementation)
@@ -293,7 +556,7 @@ is confined to independent sessions. Credentials, playlist coverage and device
 behavior need verification with the user's account. Native queue rewriting and
 automatic synchronization with the external client are open feasibility items.
 
-**Development guide.** The shared environment guide lives at
+**Development guide.** The original Linux environment guide was at
 `/home/ssanti-deb/Projects/utils/entorno-desarrollo/README.md`. The project
 uses its end-to-end verification approach and the commands in the [README](../README.md).
 

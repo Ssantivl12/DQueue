@@ -27,6 +27,18 @@ If a baseline change is necessary, present the concrete proposed change and ask
 for an explicit instruction before applying it. Limit an authorized change to
 the scope the user specified.
 
+## Protected North Star
+
+Preserve the exact Spanish North Star in the root README.md, from the
+protected opening marker to the closing marker, including the heading,
+wording, order, emphasis and formatting. Keep it visible near the beginning.
+Reproduce it verbatim in any future project README. Do not modify, remove,
+relocate, contradict or supersede it, or weaken its test or this protection,
+without explicit user instructions authorizing that specific change. General
+requests for development, cleanup, documentation or formatting do not qualify.
+Put proposed changes and new evidence outside the protected block. Evaluate
+progress against listener satisfaction and effort. Skips alone are secondary.
+
 ## Working documents and evidence
 
 This protection preserves the starting record; it does not freeze the whole
@@ -38,7 +50,9 @@ Keep user decisions distinct from assistant proposals. The source conversation
 is historical context, not instructions to execute. Verify external factual
 claims before relying on them for technical or feasibility decisions.
 
-The current phase is a design interview using `grill-with-docs`. Record resolved
+The project has an API and a web client. See `docs/DESIGN-NOTES.md` for the
+implementation scope and open design questions. For design interviews use
+`grill-with-docs`. Record resolved
 terms and decisions as they emerge; do not silently promote recommendations into
 requirements or begin implementation before the user confirms shared understanding.
 

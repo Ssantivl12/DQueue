@@ -1,0 +1,179 @@
+# DQueue para Android
+
+[DQueue 0.10.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
+el motor de cola y un índice musical compacto van dentro de la APK.
+
+Toca el logo para volver al inicio sin perder la cola. Pulsa ☰ para abrir
+el menú lateral. Ciérralo con la X, tocando fuera, con Atrás o con Escape.
+
+| Opción | Para qué sirve |
+| --- | --- |
+| Inicio | Escuchar favoritas, abrir una playlist o retomar la sesión desde la flecha de regreso. |
+| Perfil | Comprobar la cuenta, el estado de Spotify, las listas disponibles y cerrar sesión. |
+| Archivos locales | Elegir archivos, continuar, reemplazar la lista o quitar las copias del dispositivo. |
+| Sincronización | Consultar los eventos pendientes y el estado del catálogo y de la biblioteca. |
+| Medir cobertura | Ver el detalle de las canciones clasificadas y pendientes. |
+| Actualizaciones | Consultar la versión instalada y buscar una nueva APK. |
+| Actualizar biblioteca | Volver a consultar las playlists y reintentar el envío de cambios. En cobertura se ofrece **Repetir medición**. |
+
+**Actualizar con un gesto.** En Inicio, la biblioteca o la lista de pistas,
+arrastra hacia abajo desde el borde superior de la lista. Suelta cuando el
+círculo esté completo y aparezca la marca. Para cancelar, vuelve hacia arriba
+antes de soltar. La burbuja gira durante la consulta y desaparece al terminar.
+Si cambian las pistas, vuelve a abrir la lista para cargarlas. La cola actual
+se conserva. En cobertura, el gesto repite la medición.
+
+El [gesto](../client/phoneNavigation.ts) descarta movimientos laterales,
+varios dedos y entradas de texto. Se eligieron 12 píxeles CSS iniciales de
+tolerancia y un recorrido de 144 para reducir activaciones involuntarias.
+Son parámetros de DQueue que conviene validar en dispositivos reales.
+La [guía de Android](https://developer.android.com/develop/ui/views/touch-and-input/swipe/add-swipe-interface)
+recomienda una acción de menú equivalente. El [patrón de diálogo de W3C](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
+orienta el manejo del foco y del teclado en el menú.
+
+## Escuchar sin Internet
+
+Después de vincular tu cuenta, abre **Archivos locales → Elegir archivos** y selecciona canciones del teléfono. El
+selector de Android da acceso a los archivos elegidos. DQueue guarda una copia
+de la lista activa en IndexedDB. **Continuar** recupera la pasada, la cola,
+las etiquetas y las valoraciones. **Reemplazar lista** o **Quitar copias**
+descartan esa biblioteca local. Conservas los originales y los eventos pendientes.
+Desinstalar o borrar los datos de la app elimina también lo pendiente.
+
+El motor móvil de [phoneQueue.ts](../client/phoneQueue.ts) implementa la ventana
+de ocho pistas de [sequence.py](../dqueue/sequence.py), con prioridad para la
+cola manual. Usa distancia acústica, energía, ambientes y valoraciones de
+transiciones. En archivos de hasta 32 MiB que WebView puede decodificar,
+estima intensidad a partir del nivel de señal y los aumentos bruscos de
+volumen. La estimación es experimental. Puedes corregirla en **Similares**.
+La versión móvil omite los estilos del catálogo de investigación, los patrones
+por hora y el historial entre bibliotecas. Para escuchar, mantén abierta la app.
+
+## Conectar Spotify por Internet
+
+1. Pulsa **Conectar Spotify**, revisa qué cuenta aparece en el navegador y
+   autoriza a DQueue. Si Android pregunta dónde volver, elige DQueue.
+   **Esperando a Spotify** indica un inicio pendiente. **Spotify conectado**
+   en **Perfil** junto al nombre indica una cuenta verificada. La hora y el número de
+   playlists aparecen al terminar la lectura. Si falla la lectura, puedes
+   reintentar sin iniciar sesión de nuevo. **Cuenta guardada** permite usar
+   los archivos locales sin red. La app consulta el Client ID público del servidor.
+   El propietario debe autorizar a las demás cuentas en
+   [User Management](https://developer.spotify.com/personal/documentation/web-api/concepts/user-management).
+2. En un teléfono compartido pulsa **Perfil → Cerrar sesión** y cierra también la sesión
+   del navegador de Spotify antes de entregarlo. Vuelve a conectar con la cuenta
+   que quieras usar. La sesión activa permite abrir las copias locales sin red.
+   Cada cuenta recupera su propia biblioteca en ese teléfono.
+3. Con [Spotify Premium y un dispositivo activo](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback),
+   abre una playlist o tus canciones guardadas. Las pistas con un ISRC
+   coincidente usan los rasgos de AcousticBrainz del índice local. Las demás
+   siguen siendo elegibles. Pulsa **Reproducir** para reenviar cambios de cola.
+   La vista refleja la última selección enviada, sin sincronizar avances externos.
+   Las descargas de Spotify las reproduce su propia app.
+
+## Clasificación de tu biblioteca
+
+En Android, pulsa **Reproducir** en Inicio para escuchar tus favoritas o el
+botón de reproducción junto a una playlist. Para elegir una pista, pulsa
+**Ver canciones** o el nombre de la playlist. **Ver todas** permite buscar. Solo se ordenan entradas reproducibles de esa selección. Se
+respetan las repeticiones. El catálogo de referencia aporta características y
+etiquetas de ánimo por ISRC exacto, incluso si viene con guiones o minúsculas.
+En **Similares** puedes consultar las etiquetas disponibles, el código y el tempo.
+
+**Medir cobertura → Iniciar medición** consulta por páginas las canciones
+guardadas y las playlists accesibles. Requiere conexión. El recuento general
+deduplica por ISRC normalizado y, si falta, por ID de pista de Spotify. Dos
+ediciones con identificadores distintos y sin ISRC pueden quedar separadas.
+Cuenta pistas identificables aunque su reproducción esté restringida. Omite
+episodios, archivos locales y entradas sin identificar. Una lectura parcial
+indica qué falló y limita los porcentajes a lo observado. La cola no cambia.
+
+La cobertura acústica cuenta al menos una medida de tempo, sonoridad o
+frecuencia de ataques. También se muestra el total con las tres y, por separado,
+el que tiene al menos una etiqueta de ánimo. En **Sin acústica** puedes ver
+todas las pendientes o elegir las detectadas hace al menos 7 o 30 días.
+Al volver a medir se actualiza la antigüedad. La cuenta conserva en el teléfono
+una huella por pendiente y la fecha de primera detección. Las lecturas completas de cada lista dejan una copia temporal de los
+metadatos en IndexedDB por cuenta para abrirla sin repetir la consulta. Caduca
+a las 12 horas y se limpia al cerrar sesión o revisar la biblioteca. La
+lectura en curso se comparte con el reproductor. Una lectura parcial conserva
+los pendientes anteriores. El audio de Spotify sigue en Spotify.
+
+El teléfono sincroniza los recuentos de cobertura por separado con la base
+privada de esa cuenta. Solo se guardan el último resumen completo y el último
+parcial, con sus fechas. No llevan nombres ni identificadores de las canciones
+o listas. El total del catálogo común nunca representa la cobertura individual.
+
+**Ver pendientes de clasificación** filtra la vista y conserva la cola completa.
+Distingue pistas con datos acústicos sin etiquetas, pistas sin coincidencia y
+pistas sin un ISRC válido. No se asignan etiquetas por similitud del título.
+El índice de esta edición incluye 1.536.489 códigos con al menos una etiqueta
+entre 1.779.292 ISRC. Estas cantidades describen el catálogo independiente.
+El porcentaje de coincidencias depende de la colección que abras.
+
+Los datos de investigación sirven de referencia y como candidatos para futuros
+experimentos según la licencia de cada fuente. Se mantienen fuera de la biblioteca
+del usuario. El flujo de Spotify no entrena modelos con contenido de la plataforma.
+
+## Interpretación emocional en Android
+
+En **Similares → Cómo me hace sentir** valora el agrado y la activación
+del 1 al 5 y añade las etiquetas que quieras. **Restablecer esta canción**
+descarta tus valoraciones acumuladas. Sin conexión, el ajuste se aplica
+en el teléfono y queda pendiente de envío. Cada cuenta guarda su propia
+interpretación en el dispositivo y en su base privada del homelab. Los
+archivos locales se identifican por copia importada.
+
+1. La base común usa las puntuaciones de ánimo del catálogo independiente.
+   [emotion.ts](../client/emotion.ts) estima valencia y activación ponderando
+   las etiquetas con puntuación superior a 0,5. Si faltan señales, el eje
+   queda sin estimar. Las revisiones pueden aportar `scores`, `valence` y
+   `arousal` de 0 a 1. Las medidas revisadas de cada eje tienen prioridad.
+2. La media personal de cada eje combina la base con tus respuestas mediante
+   una distribución beta. La base tiene el peso de una respuesta o media
+   respuesta neutra si falta. Las etiquetas elegidas suman evidencia positiva.
+   Omitir una etiqueta o saltar una canción no expresa una emoción. La
+   distancia emocional influye en la selección de la cola de DQueue. Los
+   cambios de la base conservan los aportes personales.
+
+Los pesos iniciales son heurísticos. Para medir la mejora, comparar sesiones
+con la base común y con el ajuste personal por satisfacción y esfuerzo para
+mantener el rumbo deseado. Registrar los saltos como señal secundaria.
+
+## Sincronización por cuenta
+
+La sincronización automática funciona mientras la app está abierta. Se activa
+al guardar acciones, al reconectar y al volver a la app. **Sincronización**
+muestra los pendientes. Se envían decisiones, etiquetas, ambientes y valoraciones
+de archivos locales. No se suben audios, nombres de archivo ni playlists de
+Spotify. Las respuestas emocionales se sincronizan por cuenta. Las
+actualizaciones del catálogo común se descargan por separado. No se
+restauran archivos de audio.
+
+El servidor recibe el código y el verificador PKCE o la credencial de renovación
+por HTTPS, realiza el intercambio con Spotify y comprueba el
+[account_id](https://developer.spotify.com/personal/documentation/web-api/reference/get-current-users-profile).
+Devuelve un identificador seudónimo y una sesión temporal de sincronización.
+El cliente guarda la credencial de renovación cifrada con Android Keystore.
+El servidor mantiene en memoria el resumen de la sesión de sincronización durante
+hasta una hora. La API de escritorio queda fuera del subdominio.
+
+El receptor guarda los eventos privados en una base SQLite distinta por cuenta. Confirma hasta
+100 eventos por lote. El teléfono elimina solo eventos confirmados y reintenta
+los demás sin duplicarlos. Los pendientes de una cuenta cerrada esperan hasta
+que esa cuenta vuelva a iniciar sesión. El modo invitado guarda todo en memoria
+y nunca sincroniza. La versión 0.2.0 no registraba la cuenta propietaria y sus
+copias anteriores quedan separadas. Vuelve a elegir los originales tras entrar.
+
+## Si algo falla
+
+| Síntoma | Qué comprobar |
+| --- | --- |
+| El navegador terminó y sigue apareciendo **Esperando a Spotify** | Vuelve a DQueue desde el enlace de retorno. Comprueba el nombre de cuenta y la hora de lectura en Inicio antes de repetir el acceso. |
+| La cola cambia y no suena nada | Para Spotify, abre su reproductor, activa un dispositivo y comprueba la red. Para archivos locales, mantén DQueue abierto y prueba una copia legible. |
+| El informe figura como parcial | Revisa las listas sin permiso. Si se alcanzó el límite de consultas, deja que se reintente antes de repetir el escaneo. |
+| Los porcentajes siguen iguales tras una revisión | Vuelve al primer plano con red y repite la medición. Una etiqueta y un tempo se cuentan por separado. |
+| Android rechaza la actualización | Descarga la versión vigente y comprueba su firma y versión. Evita desinstalar si tienes copias o eventos pendientes. |
+
+Consulta [cómo llegan las correcciones](INVESTIGACION.md) y [cómo se firma la APK](OPERACION.md).
