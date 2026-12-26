@@ -314,3 +314,49 @@ def test_live_sse_with_real_http(service):
             server.should_exit = True
             thread.join(timeout=6)
             assert not thread.is_alive()
+
+
+def test_private_library_totals(service, tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    client, login = service
+    first, a = login("A")
+    second, b = login("B")
+
+    def send(headers, **extra):
+        counts = {
+            "total": 9,
+            "labels": 1,
+            "acoustic": 8,
+            "full": 7,
+            "duplicates": 5,
+            "skipped": 1,
+            "measured": 51,
+            "lists": 3,
+            "read": 3,
+            "complete": True,
+        }
+        return client.post(
+            "/api/mobile/feelings",
+            headers=headers,
+            json={"after": 0, "observations": [], "coverage": {**counts, **extra}},
+        )
+
+    for invalid in ({"read": 1}, {"total": 7}, {"title": "private"}, {"owner": first}):
+        assert send(a, **invalid).status_code == 422
+    assert send(a).json() == {"accepted": [], "changes": [], "more": False}
+    assert send(a, measured=43, total=77).status_code == 200
+    assert send(a, measured=60, complete=False, read=1).status_code == 200
+    assert send(b, total=800).status_code == 200
+    for name, expected, count in [(first, 9, 2), (second, 800, 1)]:
+        with closing(sqlite3.connect(next(tmp_path.glob(f"spotify-{name}*.sqlite3")))) as db:
+            assert db.execute("SELECT COUNT(*) FROM coverage").fetchone()[0] == count
+            assert (
+                json.loads(
+                    db.execute("SELECT summary FROM coverage WHERE complete=1").fetchone()[0]
+                )["total"]
+                == expected
+            )
+    assert not (tmp_path / "recordings-v1.sqlite3").exists()

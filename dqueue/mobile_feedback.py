@@ -37,13 +37,38 @@ class Observation(Strict):
         return self
 
 
+Count = Annotated[int, Field(ge=0, le=100_000_000)]
+
+
+class Coverage(Strict):
+    measured: int = Field(gt=0, le=2**53 - 1)
+    total: Count
+    acoustic: Count
+    full: Count
+    labels: Count
+    duplicates: Count
+    skipped: Count
+    lists: Count
+    read: Count
+    complete: bool
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if not (self.full <= self.acoustic <= self.total and self.labels <= self.total):
+            raise ValueError("Recuento incoherente")
+        if self.read > self.lists or (self.complete and self.read != self.lists):
+            raise ValueError("Lectura parcial")
+        return self
+
+
 class Exchange(Strict):
+    coverage: Coverage | None = None
     after: int = Field(ge=0, le=2**53 - 1)
     observations: list[Observation] = Field(max_length=100)
 
 
 def exchange(target: Path, body: Exchange):
-    if not body.observations and not target.exists():
+    if not body.observations and not body.coverage and not target.exists():
         return {"accepted": [], "changes": [], "more": False}, False
     changed = False
     with closing(sqlite3.connect(target)) as db, db:
@@ -51,8 +76,19 @@ def exchange(target: Path, body: Exchange):
             rev INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, digest TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS feelings (
             key TEXT PRIMARY KEY, version INTEGER UNIQUE NOT NULL, stats TEXT NOT NULL)""")
-        if body.observations:
+        if body.coverage or body.observations:
             db.execute("BEGIN IMMEDIATE")
+        if summary := body.coverage:
+            # A partial read cannot replace the last complete measurement.
+            db.execute("""CREATE TABLE IF NOT EXISTS coverage (
+                complete INTEGER PRIMARY KEY, measured INTEGER, summary TEXT, received TEXT)""")
+            db.execute(
+                """INSERT INTO coverage VALUES (?,?,?,CURRENT_TIMESTAMP)
+                ON CONFLICT(complete) DO UPDATE SET measured=excluded.measured,
+                summary=excluded.summary,received=CURRENT_TIMESTAMP
+                WHERE excluded.measured > coverage.measured""",
+                (summary.complete, summary.measured, summary.model_dump_json()),
+            )
         for vote in body.observations:
             digest = hashlib.sha256(vote.model_dump_json().encode()).hexdigest()
             prior = db.execute("SELECT digest FROM feeling_ids WHERE id=?", (vote.id,)).fetchone()
