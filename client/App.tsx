@@ -650,7 +650,7 @@ export default function App() {
     (window as any).DQueueVault?.playback?.('',false,0,0);
     await phone.pruneCache().catch(()=>{});
     if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
-    mobile.disconnect();
+    await mobile.disconnect();
     setSession(undefined);
     setConnection(undefined);
     setChoices(undefined);
@@ -836,12 +836,12 @@ export default function App() {
 
   async function disconnectWeb() {
     if (hosted) {
+      await link.current?.relinquish().catch(()=>{});
+      await mobile.disconnect();
       tab.current?.close();
       webQueue.current=undefined;
       background.current?.abort();
-      await link.current?.relinquish().catch(()=>{});
-      await phone.pruneCache().catch(()=>{});
-      mobile.disconnect();
+      await phone.clearWebCache().catch(()=>{});
       location.replace('/web/');
       return;
     }

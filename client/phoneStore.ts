@@ -21,7 +21,13 @@ function db() {
         if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      if (!mobile.hosted) return resolve(req.result);
+      // Discard the old disk cache for this web account on first use.
+      const tx=req.result.transaction(cacheName,'readwrite');
+      tx.objectStore(cacheName).clear();
+      done(tx).then(()=>resolve(req.result),reject);
+    };
     req.onerror = () => reject(req.error);
   });
   return database;
@@ -42,6 +48,24 @@ function read<T>(req: IDBRequest<T>) {
 }
 
 const cacheName='spotify-cache';
+// On the web a closed tab can retrieve complete lists from the encrypted
+// server cache. Only Android needs its own offline copy.
+const webLists=new Map<string,unknown>();
+// Preserve unsent events, answers, proposals and preferences for the same account.
+export async function clearWebCache() {
+  if (!mobile.hosted) return;
+  webLists.clear();
+  if (!database) return;
+  const store=await database;
+  const caches=[cacheName,'personal','shared-catalog'];
+  const tx=store.transaction(['state',...caches],'readwrite');
+  for (const name of caches) tx.objectStore(name).clear();
+  for (const key of ['private-revision','emotion-revision','genre-context','coverage-missing',
+                     'last-complete','next-scan']) tx.objectStore('state').delete(key);
+  await done(tx);
+  store.close();
+}
+
 export async function playlistArt(ids:string[],edit?:{id:string;design:number}) {
   const tx=(await db()).transaction('state','readwrite');
   const state=tx.objectStore('state');
@@ -67,12 +91,19 @@ export async function playlistArt(ids:string[],edit?:{id:string;design:number}) 
 
 export async function cached<T>(key:string):Promise<T|undefined> {
   const store=await db();
+  if (mobile.hosted) return webLists.get(key) as T|undefined;
   const entry=await read(store.transaction(cacheName).objectStore(cacheName).get(key));
   if (entry && entry.until>Date.now()) return entry.value;
 }
 
 export async function cache(key:string,value:unknown) {
   const store=await db();
+  if (mobile.hosted) {
+    if (!mobile.identity()) return;
+    if (value==null) webLists.delete(key);
+    else webLists.set(key,value);
+    return;
+  }
   const tx=store.transaction(cacheName,'readwrite');
   if (value==null) tx.objectStore(cacheName).delete(key);
   else tx.objectStore(cacheName).put({until:Date.now()+7*86400000,value},key);
@@ -80,6 +111,10 @@ export async function cache(key:string,value:unknown) {
 }
 
 export async function pruneCache(ids?:Set<string>) {
+  if (mobile.hosted) {
+    for (const key of webLists.keys()) if (!ids?.has(key)) webLists.delete(key);
+    return;
+  }
   const tx=(await db()).transaction(cacheName,'readwrite');
   const store=tx.objectStore(cacheName);
   if (!ids) store.clear();

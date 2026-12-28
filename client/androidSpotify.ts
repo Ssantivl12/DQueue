@@ -3,7 +3,7 @@ export const inApk = !hosted && /\bDQueueAndroid\/1\b/.test(globalThis.navigator
 export const redirectUri = hosted ? 'https://dqueue.salguerosantiago.dev/web/' : 'dev.dqueue.app.spotify://callback';
 const base = 'https://dqueue.salguerosantiago.dev/api/mobile/';
 const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean;wifi():boolean};
-type Identity = {owner:string; name:string; refresh:string};
+type Identity = {owner:string; name:string; refresh?:string};
 type Session = {library?:string;access:string; sync:string; expires:number;canReadPlayer:boolean};
 let active:Identity|undefined;
 let tokens:Session|undefined;
@@ -12,9 +12,28 @@ let clientId:string|undefined;
 let closed = false;
 const lifetime = new AbortController();
 
-// Earlier browser grants lack the SDK permissions and cannot gain them by refreshing.
-const webKey='dqueue-web-auth-streaming';
-if (hosted) sessionStorage.removeItem('dqueue-web-auth');
+// Only the short-lived PKCE challenge survives the redirect in this tab.
+const webKey='dqueue-web-pkce';
+const changeKey='dqueue-web-change';
+function endSession() {
+  if (hosted && active) sessionStorage.removeItem('dqueue-device-'+active.owner);
+  closed=true;
+  lifetime.abort();
+  tokens=active=undefined;
+}
+if (hosted) {
+  sessionStorage.removeItem('dqueue-web-auth');
+  sessionStorage.removeItem('dqueue-web-auth-streaming');
+  window.addEventListener('storage',event=>{
+    if (event.key===changeKey && active) {
+      endSession();
+      location.replace('/web/');
+    }
+  });
+  window.addEventListener('pageshow',event=>{
+    if (event.persisted) location.replace('/web/');
+  });
+}
 function readLogin() {
   return hosted ? sessionStorage.getItem(webKey) : vault.read();
 }
@@ -23,7 +42,7 @@ if (inApk || hosted) {
   localStorage.removeItem('spotify-client-id');
   localStorage.removeItem('sync-origin');
   try {
-    const saved = JSON.parse(readLogin() || 'null');
+    const saved = inApk && JSON.parse(readLogin() || 'null');
     if (saved && /^[0-9a-f]{64}$/.test(saved.owner) && saved.refresh) active = saved;
   } catch {}
 }
@@ -131,7 +150,11 @@ async function request(path:string, options:RequestInit, sync=false) {
   const release=sync ? watchNetwork(()=>{if (!canSync()) stop();}) : undefined;
   const timeout = setTimeout(stop,20000);
   try {
-    return await fetchService('DQueue',base+path, {...options, credentials:'omit', redirect:'error',
+    const webAuth=hosted && (path==='session' || path==='logout');
+    const headers=new Headers(options.headers);
+    if (webAuth) headers.set('X-DQueue-Web','1');
+    return await fetchService('DQueue',base+path, {...options, headers,
+      credentials:webAuth?'same-origin':'omit', redirect:'error',
       cache:'no-store', signal:controller.signal});
   } finally {
     clearTimeout(timeout);
@@ -193,21 +216,27 @@ export async function connectWeb() {
   return identity();
 }
 
+class NoWebSession extends Error {}
 async function exchange(body:Record<string,string>, expected?:string):Promise<Session> {
   const response = await request('session',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)});
   if (!response.ok) {
+    if (hosted && !body.code && !expected && response.status===401) throw new NoWebSession();
     if (expected) report(response.status===401 || response.status===403 ? 'expired':'unverified');
     throw new Error(response.status===403 ?
     'Spotify no autorizó la cuenta. Revisa User Management de DQueue.' :
     response.status===401 ? 'Vuelve a iniciar sesión en Spotify.' : 'No pudimos verificar Spotify. Intenta de nuevo.');
   }
   const result = await response.json();
+  if (hosted && expected && result.owner!==expected) report('expired');
   if (closed || !/^[a-f0-9]{64}$/.test(result.owner) || (expected && result.owner!==expected)
-      || !result.refresh_token || !result.access_token || !result.sync_token)
+      || (!hosted && !result.refresh_token) || !result.access_token || !result.sync_token)
     throw new Error('La cuenta no coincide. Vuelve a iniciar sesión.');
-  const next = {owner:result.owner, name:String(result.name).slice(0,100), refresh:result.refresh_token};
-  save(next);
+  const next:Identity = {owner:result.owner, name:String(result.name).slice(0,100)};
+  if (!hosted) {
+    next.refresh=result.refresh_token;
+    save(next);
+  }
   active = next;
   report('connected');
   return tokens = {library:result.library_key,access:result.access_token, sync:result.sync_token,
@@ -223,6 +252,7 @@ export async function finishLogin(query:string) {
   const code = params.get('code');
   if (!code || params.has('error')) throw new Error('Se canceló el acceso a Spotify.');
   await exchange({code,code_verifier:pending.verifier,...(hosted && {platform:'web'})});
+  if (hosted) localStorage.setItem(changeKey,crypto.randomUUID());
 }
 
 export async function startWeb() {
@@ -236,32 +266,43 @@ export async function startWeb() {
     channel.close();
     return;
   }
-  if (active) {
-    try { await session(); }
-    catch (error) {
-      if (loginState==='expired') {save(null);active=undefined;}
-      throw error;
-    }
-  } else if (query) await finishLogin(query);
+  const params=new URLSearchParams(query);
+  if (active) await session();
+  else if (params.has('code') || params.has('error')) await finishLogin(query);
+  else {
+    try {await exchange({platform:'web'});}
+    catch (error) {if (!(error instanceof NoWebSession)) throw error;}
+  }
   return identity();
 }
 
 async function session() {
   if (!active || closed) throw new Error('Conecta Spotify para continuar.');
   if (tokens && tokens.expires>Date.now()+30000) return tokens;
-  if (!renewing) renewing = exchange({refresh_token:active.refresh},active.owner)
-    .catch(error=>{ if (loginState!=='expired') report('unverified'); throw error; })
+  if (!renewing) renewing = exchange(hosted ? {platform:'web'} : {refresh_token:active.refresh!},active.owner)
+    .catch(error=>{
+      if (loginState!=='expired') report('unverified');
+      else if (hosted && !closed) {endSession();location.replace('/web/');}
+      throw error;
+    })
     .finally(()=>{renewing=undefined;});
   return renewing;
 }
 
-export function disconnect() {
+export async function disconnect() {
+  if (hosted) {
+    try {
+      const response=await request('logout',{method:'POST'});
+      if (!response.ok) throw new Error();
+    } catch {
+      throw new Error('No se pudo cerrar la sesión. Comprueba la conexión y vuelve a intentarlo.');
+    }
+  }
   save(null);
-  closed = true;
-  lifetime.abort();
   const prior = tokens;
-  tokens = active = undefined;
-  if (prior) void fetch(base+'logout',{method:'POST',headers:{Authorization:'Bearer '+prior.sync},
+  endSession();
+  if (hosted) localStorage.setItem(changeKey,crypto.randomUUID());
+  else if (prior) void fetch(base+'logout',{method:'POST',headers:{Authorization:'Bearer '+prior.sync},
     credentials:'omit',redirect:'error',keepalive:true}).catch(()=>{});
 }
 

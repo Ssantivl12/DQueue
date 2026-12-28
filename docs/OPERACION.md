@@ -84,8 +84,9 @@ se puede iniciar el receptor de esta forma.
 uv run --locked uvicorn dqueue.mobile:create_app --factory --host 127.0.0.1 --port 4190 --workers 1
 ```
 
-Las sesiones y las conexiones de eventos viven en el proceso. Al reiniciar,
-el cliente debe renovar la sesión. Configura HTTPS y permite el flujo SSE
+Los permisos temporales de sincronización y las conexiones de eventos viven
+en un único proceso. Al reiniciar, el cliente renueva esos permisos desde
+la sesión web persistente o el almacén de Android. Configura HTTPS y permite el flujo SSE
 sin caché ni almacenamiento intermedio. Mantén `/internal/catalog-published`
 exclusivo de loopback. La herramienta de investigación espera el servicio en
 el puerto 4190, el código en `/srv/apps/dqueue/current`, el entorno en
@@ -94,7 +95,7 @@ el puerto 4190, el código en `/srv/apps/dqueue/current`, el entorno en
 ## Web pública
 
 Sirve el `index.html` exportado por Expo en `/web/` y conserva las rutas
-absolutas `/_expo/`, `/assets/` y `/catalog.bin` del mismo build de Android.
+absolutas `/_expo/`, `/assets/` y `/catalog.bin` de la web.
 El índice musical es el de `assets/catalog.bin` de la APK. No publiques el
 directorio del proyecto. Desactiva los registros de consultas en el retorno
 OAuth y usa `Referrer-Policy: no-referrer`. Autoriza conexiones al propio origen
@@ -111,6 +112,52 @@ Mantén las respuestas autenticadas fuera de la caché HTTP. El cliente reconoce
 Para el canje web envía `platform: "web"` con el código y el verificador.
 El servidor elige el retorno desde una lista fija. Conserva el Client ID y
 el archivo privado para que Android y web identifiquen la misma cuenta.
+
+### Separación de datos y sesiones
+
+| Lugar | Datos y duración |
+| --- | --- |
+| Homelab | SQLite privada por cuenta para cola, eventos, respuestas, cobertura y mapas cifrados de biblioteca. El catálogo común va aparte. Las listas completas compartidas caducan en memoria. |
+| Android | Almacén cifrado mediante Keystore para la renovación de Spotify. IndexedDB por cuenta para uso sin conexión, datos de la cola, cachés y cambios pendientes. Los audios locales permanecen en el teléfono. |
+| Web pública | Cookie opaca de sesión. Las listas completas, los permisos temporales de Spotify y DQueue y la clave de biblioteca viven en memoria. IndexedDB por cuenta conserva datos para calcular la cola, preferencias y envíos pendientes. |
+
+En la versión anterior, cerrar la pestaña eliminaba la renovación de Spotify
+porque `androidSpotify.ts` la guardaba en `sessionStorage`. Al actualizar se
+elimina esa entrada y se pide conectar una vez. Ahora solo el estado y el
+verificador de PKCE duran hasta diez minutos para completar el retorno.
+El servidor exige el origen HTTPS de DQueue y `X-DQueue-Web: 1` en el canje,
+la recuperación con `{"platform":"web"}` y el cierre web. Conserva esos
+encabezados y `Set-Cookie` en el proxy. No registres cookies ni cuerpos.
+
+`web-sessions.sqlite3` guarda el resumen SHA-256 de la cookie aleatoria,
+su vencimiento y la renovación vinculada a la cuenta mediante AES-GCM.
+La clave deriva del secreto externo con un propósito propio. La cookie
+`__Host-dqueue` usa Secure, HttpOnly y SameSite=Strict. Caduca a los 30 días
+desde el acceso inicial, incluso si hay actividad. Las filas vencidas se
+purgan al acceder al almacén. Excluye esta base de restauraciones de datos
+de usuario para evitar reactivar sesiones revocadas. Perderla solo obliga
+a reconectar la web. Si Spotify rota la renovación antes de un fallo temporal
+de perfil, el siguiente intento usa el nuevo valor y vuelve a verificar la cuenta.
+
+**Desconectar** requiere conexión. Revoca el permiso web y los accesos de
+sincronización asociados, avisa a las otras pestañas y limpia listas,
+estadísticas personales, correcciones y cursores recuperables. Conserva
+preferencias y envíos sin confirmar. No cierra Android ni la sesión en
+spotify.com. Las pruebas en `tests/test_mobile_auth.py` y `scripts/check_web.py`
+cubren reinicio, reapertura, cambio de identidad, caducidad y cierre entre
+pestañas con Spotify simulado. Para medir lecturas de biblioteca, deja terminar
+la primera sincronización antes de cerrar la pestaña. Cerrar durante la descarga
+interrumpe la lectura y puede repetir páginas porque solo se guarda la lista
+completa. Comprueba aparte el consentimiento con una cuenta real autorizada.
+
+La caché de listas de siete días se usaba también en la web. Ahora
+`phoneStore.ts` la limpia al abrir la base de cada cuenta web. Una cuenta
+antigua que no vuelva a entrar puede conservar datos hasta que se borren
+los datos del sitio. Al reabrir se vuelve a consultar el índice de playlists
+y se reutilizan las pistas completas mientras sigan en la caché del receptor.
+Al desconectar con varias pestañas, una petición de sincronización ya enviada
+puede recibir 401 después de la revocación. La prueba de navegador distingue
+esas peticiones por su permiso revocado y verifica el cierre en ambas pestañas.
 
 ## Contrato móvil
 

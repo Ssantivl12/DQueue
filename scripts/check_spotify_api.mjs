@@ -32,10 +32,14 @@ let firstRequested;
 const requested = new Promise(resolve => { firstRequested = resolve; });
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(input);
-  if (url.pathname === '/api/mobile/session') return Response.json({
-    owner, name: 'Test', refresh_token: 'refresh', access_token: 'access',
-    sync_token: 'sync', expires_in: 3600,
-  });
+  if (url.pathname === '/api/mobile/session') {
+    assert.equal(options.credentials,'same-origin');
+    assert.equal(options.headers.get('X-DQueue-Web'),'1');
+    assert.deepEqual(JSON.parse(options.body),{platform:'web'});
+    return Response.json({
+      owner, name: 'Test', access_token: 'access', sync_token: 'sync', expires_in: 3600,
+    });
+  }
   assert.equal(url.hostname, 'api.spotify.com');
   calls.push([options.method, url.pathname, url.searchParams.get('offset')]);
   if (url.pathname === '/v1/me/playlists') {
@@ -65,6 +69,8 @@ globalThis.fetch = async (input, options = {}) => {
 const source = await readFile(new URL('../client/androidSpotify.ts', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext}}).outputText;
 const spotify = await import('data:text/javascript;base64,' + Buffer.from(compiled).toString('base64'));
+assert.equal(sessionStorage.getItem('dqueue-web-auth-streaming'),null);
+assert.equal((await spotify.startWeb()).owner,owner);
 const canceled = new AbortController();
 const survivor = new AbortController();
 const first = spotify.readPlaylists(canceled.signal);
@@ -100,4 +106,15 @@ assert.equal(selections.length,2);
 assert.equal(selections[1].device,live.device);
 assert.deepEqual(selections[1].body.uris,uris);
 assert.ok(selections[1].body.position_ms>=live.ms && selections[1].body.position_ms<=live.ms+3000);
-console.log('Shared Spotify API: coalescing, cancellation, endpoint quota and playback edits OK');
+globalThis.fetch = async () => new Response(null, {status:503});
+await assert.rejects(spotify.disconnect(), /No se pudo cerrar/);
+assert.equal(spotify.identity().owner,owner);
+globalThis.fetch = async (url,opts) => {
+  assert.equal(new URL(url).pathname,'/api/mobile/logout');
+  assert.equal(opts.credentials,'same-origin');
+  assert.equal(opts.headers.get('X-DQueue-Web'),'1');
+  return new Response(null,{status:204});
+};
+await spotify.disconnect();
+assert.equal(spotify.identity(),undefined);
+console.log('Shared Spotify API: coalescing, cancellation, endpoint quota, playback and logout retry OK');

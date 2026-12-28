@@ -315,10 +315,24 @@ def hosted(browser, tmp):
             response["next"] = "https://api.spotify.com/v1/me/tracks?offset=" + str(offset + 50)
         route.fulfill(json=response, headers=headers)
 
-    page = browser.new_page()
-    page.set_default_timeout(12000)
+    browser_context = browser.new_context()
     errors = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
+    sessions = []
+    web_access = set()
+    revoked = set()
+
+    def new_page():
+        result = browser_context.new_page()
+        result.set_default_timeout(12000)
+        result.on("pageerror", lambda error: errors.append(str(error)))
+        result.add_init_script("window.__initialSessionStorageLength = sessionStorage.length")
+        return result
+
+    page = new_page()
+
+    def assert_no_stored_tokens():
+        stored = page.evaluate("JSON.stringify([localStorage, sessionStorage])").lower()
+        assert not any(value in stored for value in ("refresh_token", "access_token", "sync_token", '"refresh"'))
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
@@ -378,9 +392,33 @@ def hosted(browser, tmp):
         if url.path.endswith("/library") and req.post_data_json.get("data"):
             assert not any(key in req.post_data for key in ("Canción", "spotify:", "Artista"))
             uploads.append(req.post_data_json["key"])
-        r = api.request(req.method, url.path, headers=req.headers, content=req.post_data)
-        assert r.is_success, (url.path, r.status_code)
-        return route.fulfill(status=r.status_code, body=r.content, content_type="application/json")
+        headers = req.all_headers()
+        if url.path in ("/api/mobile/session", "/api/mobile/logout"):
+            assert headers.get("origin") == "https://dqueue.salguerosantiago.dev"
+            assert headers.get("x-dqueue-web") == "1"
+        # The TestClient must not invent a session independently of the browser.
+        api.cookies.clear()
+        try:
+            r = api.request(req.method, url.path, headers=headers, content=req.post_data)
+        finally:
+            api.cookies.clear()
+        if url.path == "/api/mobile/session":
+            sessions.append((req.post_data_json, r.status_code))
+            if r.is_success:
+                assert "refresh_token" not in r.json()
+                assert r.json().get("access_token") and r.json().get("sync_token")
+                web_access.add("Bearer " + r.json()["sync_token"])
+        if url.path == "/api/mobile/logout" and r.is_success:
+            revoked.update(web_access)
+        # The second tab can still have a sync request in flight at logout.
+        if headers.get("authorization") in revoked:
+            assert r.status_code == 401
+        elif not r.is_success and not (url.path == "/api/mobile/session" and r.status_code == 401):
+            errors.append((url.path, r.status_code))
+        response_headers = {"content-type": "application/json"}
+        if "set-cookie" in r.headers:
+            response_headers["set-cookie"] = r.headers["set-cookie"]
+        return route.fulfill(status=r.status_code, body=r.content, headers=response_headers)
 
     page.context.route("**/*", route_request)
     token = httpx.Response(
@@ -396,6 +434,17 @@ def hosted(browser, tmp):
             "/api/mobile/session", json={"code": "phone", "code_verifier": "k" * 64}
         ).json()
 
+        def stored_counts(*stores):
+            return page.evaluate("""([owner, names]) => new Promise((resolve, reject) => {
+              const open = indexedDB.open('dqueue-spotify-' + owner);
+              open.onerror = () => reject(open.error);
+              open.onsuccess = () => {
+                const db = open.result, tx = db.transaction(names);
+                const counts = names.map(name => tx.objectStore(name).count());
+                tx.oncomplete = () => { db.close(); resolve(counts.map(n => n.result)); };
+              };
+            })""", [phone["owner"], stores])
+
         def phone_queue(action):
             return api.post(
                 "/api/mobile/queue",
@@ -410,10 +459,20 @@ def hosted(browser, tmp):
             for n in (3, 512)
         }
         (tmp / f"spotify-{phone['owner']}.genres.json").write_text(json.dumps(context))
-        page.goto(mobile_auth.WEB_CALLBACK)
+        with page.expect_response(lambda r: r.url.endswith("/api/mobile/session") and r.status == 401):
+            page.goto(mobile_auth.WEB_CALLBACK)
+        expect(button("Conectar Spotify")).to_be_visible()
+        assert any(body == {"platform": "web"} and status == 401 for body, status in sessions)
         button("Conectar Spotify").click()
         expect(button("Tomar el control")).to_be_visible()
         assert page.url == mobile_auth.WEB_CALLBACK
+        assert any(body.get("code") == "test" and body.get("code_verifier")
+                   and body.get("platform") == "web" and status == 200 for body, status in sessions)
+        assert_no_stored_tokens()
+        cookies = [c for c in browser_context.cookies() if c["name"] == "__Host-dqueue"]
+        assert len(cookies) == 1 and cookies[0]["secure"] and cookies[0]["httpOnly"]
+        assert cookies[0]["sameSite"] == "Strict" and cookies[0]["path"] == "/"
+        assert cookies[0]["expires"] > 0 and "__Host-dqueue" not in page.evaluate("document.cookie")
         with page.expect_response(
             lambda r: "/me/tracks?" in r.url and "offset=2450" in r.url, timeout=30000
         ):
@@ -452,6 +511,7 @@ def hosted(browser, tmp):
         expect(page.get_by_text("2 con estilo", exact=False)).to_be_visible()
         button("Cerrar").click()
         assert reads == list(range(0, total, 50)) and len(uploads) == 1
+        assert stored_counts("spotify-cache") == [0]
         assert phone_queue("read")["saved"]
         assert len(page.context.pages) == 1
         if os.getenv("DQUEUE_SHOTS"):
@@ -498,15 +558,39 @@ def hosted(browser, tmp):
         page.evaluate("uri=>tabPlayer.emit(uri)", uri(3))
         page.evaluate("tabPlayer.finish(false)")
         expect(page.get_by_role("alert")).to_contain_text("Toma el control")
-        page.reload()
+        page.close()
+        page = new_page()
+        with page.expect_response(lambda r: r.url.endswith("/api/mobile/session") and r.status == 200):
+            page.goto(mobile_auth.WEB_CALLBACK)
+        expect(button("Tomar el control")).to_be_visible()
+        assert page.evaluate("window.__initialSessionStorageLength") == 0
+        assert any(body == {"platform": "web"} and status == 200 for body, status in sessions)
+        assert_no_stored_tokens()
         button("Retomar cola").click()
         expect(button("Reproducir Inicio")).to_be_visible()
         expect(button("Tomar el control")).to_be_visible()
         assert len(CALLS) == 2
-        button("Desconectar").click()
+        second = new_page()
+        second.goto(mobile_auth.WEB_CALLBACK)
+        expect(second.get_by_role("button", name="Desconectar")).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/api/mobile/logout") and r.request.method == "POST"):
+            button("Desconectar").click()
         expect(button("Conectar Spotify")).to_be_visible()
+        expect(second.get_by_role("button", name="Conectar Spotify")).to_be_visible()
+        second.close()
+        assert not any(c["name"] == "__Host-dqueue" for c in browser_context.cookies())
+        assert stored_counts("spotify-cache", "personal", "shared-catalog") == [0, 0, 0]
         assert not phone_queue("read")["blocked"]
-        page.context.clear_cookies()
+        assert_no_stored_tokens()
+        page.close()
+        page = new_page()
+        prior_sessions = len(sessions)
+        with page.expect_response(lambda r: r.url.endswith("/api/mobile/session") and r.status == 401):
+            page.goto(mobile_auth.WEB_CALLBACK)
+        expect(button("Conectar Spotify")).to_be_visible()
+        assert page.evaluate("window.__initialSessionStorageLength") == 0
+        assert any(body == {"platform": "web"} and status == 401
+                   for body, status in sessions[prior_sessions:])
         page.evaluate("window.open=()=>null")
         button("Conectar Spotify").click()
         button("Mis me gusta").click()
@@ -555,7 +639,7 @@ def hosted(browser, tmp):
                    and e["automatic"] == 0 for e in decisions)
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         assert not errors, errors
-    page.close()
+    browser_context.close()
     print("Hosted web + mobile handoff OK")
 
 
