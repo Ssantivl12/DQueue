@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 import wave
 import zipfile
@@ -14,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
 
-APK = Path("client/apk/out/DQueue.apk")
+APK = Path(os.environ.get("DQUEUE_TEST_APK", "client/apk/out/DQueue.apk"))
 HOME = "http://127.0.0.1:8000/"
 TYPES = {
     "html": "text/html",
@@ -27,12 +28,27 @@ TYPES = {
 TRACK = "spotify:track:" + "A" * 22
 
 
+def mobile_paths(apk):
+    # Chrome runs only the assets. Enforce the WebView's compiled path filter too.
+    dex = apk.read("classes.dex")
+    assert b"Lcom/spotify/android/appremote/api/SpotifyAppRemote;" in dex
+    assert b"Ldev/dqueue/app/SpotifyPlayback;" in dex
+    filters = re.findall(rb"/api/mobile/\([a-z|]+\)", dex)
+    assert len(filters) == 1, "Expected one mobile path filter in MainActivity"
+    pattern = re.compile(filters[0].decode("ascii"))
+    for path in ("/api/mobile/queue", "/api/mobile/library"):
+        assert pattern.fullmatch(path), f"Android WebView blocks {path}"
+    return pattern
+
+
 def check(browser, api, apk):
+    allowed = mobile_paths(apk)
     page = browser.new_page(
         viewport={"width": 360, "height": 740}, user_agent="DQueueAndroid/1", has_touch=True
     )
     page.set_default_timeout(15000)
     errors, calls, playback = [], [], []
+    decisions = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     auth = {}
     retries = []
@@ -45,9 +61,14 @@ def check(browser, api, apk):
     library_reads = []
     ratings = []
     playlist_reads = []
+    playlist_pages = []
+    fail_claim = False
+    playback_error = None
+    live = None
+    replacements = []
     version = "C-v1"
     scanning = ""
-    available = 16
+    available = 22
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -71,21 +92,10 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.12.2" if available == 16 else "0.13.0"},
+                    json={"code": available, "version": "0.16.0" if available == 22 else "0.17.0"},
                     headers=cors,
                 )
-            assert url.path in {
-                "/api/mobile/" + p
-                for p in (
-                    "config",
-                    "session",
-                    "events",
-                    "logout",
-                    "research",
-                    "feelings",
-                    "changes",
-                )
-            }
+            assert allowed.fullmatch(url.path), f"Android WebView blocks {url.path}"
             headers = {"origin": HOME.rstrip("/")}
             if request.method == "OPTIONS":
                 headers["access-control-request-method"] = request.headers.get(
@@ -97,7 +107,12 @@ def check(browser, api, apk):
                     if h in request.headers:
                         headers[h] = request.headers[h]
                 if url.path.endswith("/events"):
-                    calls.append(request.post_data_json["events"])
+                    batch = request.post_data_json["events"]
+                    assert all(e["surface"] in {"local", "android"} for e in batch)
+                    local = [e for e in batch if e["surface"] == "local"]
+                    if local:
+                        calls.append(local)
+                    decisions.extend(e for e in batch if e["surface"] == "android")
                     assert not any(
                         x in request.post_data
                         for x in ("spotify", "Inicio", "Local", "blob:", "Segunda", "alice", "bob")
@@ -108,6 +123,13 @@ def check(browser, api, apk):
                 assert headers["authorization"].startswith("Bearer ") and not url.query
                 streams.append(route)
                 return
+            if (
+                fail_claim
+                and request.method == "POST"
+                and url.path.endswith("/queue")
+                and request.post_data_json.get("action") == "claim"
+            ):
+                return route.abort()
             if request.method == "POST" and url.path.endswith(
                 ("/feelings", "/research", "/events")
             ):
@@ -115,6 +137,9 @@ def check(browser, api, apk):
             response = api.request(
                 request.method, url.path, headers=headers, content=request.post_data
             )
+            if request.method == "POST" and url.path.endswith("/queue"):
+                assert response.status_code == 200
+                assert not any(x in request.post_data for x in ("spotify:", "Inicio", "Viaje", "Local"))
             if request.method == "POST" and url.path.endswith("/feelings"):
                 assert response.status_code == 200
                 observations = request.post_data_json["observations"]
@@ -134,7 +159,7 @@ def check(browser, api, apk):
                 assert response.status_code == 200
                 batch = request.post_data_json
                 assert (
-                    set(batch) == {"gaps", "after", "pool", "emotion"}
+                    set(batch) == {"gaps", "after", "pool", "emotion", "context"}
                     and batch["emotion"] is True
                     and batch["pool"] == "recordings-v1"
                 )
@@ -154,9 +179,10 @@ def check(browser, api, apk):
                     gaps_sent.append(batch["gaps"])
                     if len(gaps_sent) == 1:
                         return route.abort()
-            if request.method == "POST" and url.path.endswith("/events") and len(calls) == 1:
+            if request.method == "POST" and url.path.endswith("/events"):
                 assert response.status_code == 200
-                return route.abort()
+                if local and len(calls) == 1:
+                    return route.abort()
             return route.fulfill(
                 status=response.status_code, headers=dict(response.headers), body=response.content
             )
@@ -185,8 +211,16 @@ def check(browser, api, apk):
         if url.path == "/v1/me/player/pause":
             assert request.method == "PUT"
             return route.fulfill(status=204, headers=cors)
+        if url.path == "/v1/me/player":
+            return route.fulfill(json=live, headers=cors) if live else route.fulfill(status=204, headers=cors)
         if url.path == "/v1/me/player/play":
-            playback.append(request.post_data_json["uris"])
+            if request.post_data and "position_ms" in request.post_data_json:
+                assert parse_qs(url.query) == {"device_id": ["phone"]}
+                replacements.append(request.post_data_json)
+                return route.fulfill(status=204, headers=cors)
+            playback.append(request.post_data_json["uris"] if request.post_data else None)
+            if playback_error:
+                return route.fulfill(status=404, json={"error": playback_error}, headers=cors)
             return route.fulfill(status=204, headers=cors)
         if url.path.endswith("/items") or url.path == "/v1/me/tracks":
             sources_read.append(url.path)
@@ -230,6 +264,8 @@ def check(browser, api, apk):
                     )
         if scanning:
             offset = int(parse_qs(url.query)["offset"][0])
+            limit = int(parse_qs(url.query)["limit"][0])
+            assert limit == (100 if "/playlists/" in url.path else 50), (url.path, limit)
             if url.path == "/v1/me/playlists":
                 items[0]["snapshot_id"] = "B-v1"
                 items.append({"id": "C" * 22, "name": "Otra lista", "snapshot_id": version})
@@ -237,6 +273,7 @@ def check(browser, api, apk):
                     items.insert(0, {"id": "D" * 22, "name": "Nueva", "snapshot_id": "D-v1"})
             if "/playlists/" in url.path:
                 playlist_reads.append(url.path)
+                playlist_pages.append((url.path, offset))
             if url.path == "/v1/me/tracks":
                 if scanning == "large":
                     limit = int(parse_qs(url.query)["limit"][0])
@@ -317,7 +354,14 @@ def check(browser, api, apk):
         takeLogin: () => {const data=sessionStorage.getItem("pendingGrant"); sessionStorage.removeItem("pendingGrant"); return data||"";},
         read: () => sessionStorage.getItem('fakeKeystore') || '',
         save: value => { sessionStorage.setItem('fakeKeystore',value); return true; }
-    };""")
+    };
+    window.phonePlayback=[];
+    window.DQueueSpotify={play:(id,clientId,uris)=>{
+        window.phonePlayback.push({clientId,uris:JSON.parse(uris)});
+        const status=window.phonePlaybackResult || 'ok';
+        dispatchEvent(new CustomEvent('dqueue-spotify',{detail:{id,status}}));
+    },cancel:()=>{}};
+    """)
     import httpx
 
     from dqueue import mobile_auth
@@ -335,6 +379,7 @@ def check(browser, api, apk):
             200,
             json={
                 "access_token": "test-access-" + account,
+                "scope": "user-read-playback-state user-modify-playback-state",
                 "refresh_token": "test-refresh-" + account,
                 "expires_in": 3600,
             },
@@ -378,12 +423,12 @@ def check(browser, api, apk):
     check_button(button("Buscar actualización"))
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 17
+    available = 23
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 16
+    available = 22
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -428,6 +473,7 @@ def check(browser, api, apk):
     assert gaps_sent[0] == gaps_sent[1] and len(gaps_sent[0]) == 3
     assert len({g["key"] for g in gaps_sent[0]}) == 3
     playlist_reads.clear()
+    playlist_pages.clear()
     version = "C-v2"
     scanning = "incremental"
     page.evaluate(
@@ -466,12 +512,14 @@ def check(browser, api, apk):
     button("Volver").click()
     page.wait_for_function("window.diagnosticsVisible === false")
     with page.expect_response(
-        lambda r: r.request.method == "GET" and "C" * 22 + "/items" in r.url and "offset=4" in r.url
+        lambda r: r.request.method == "GET" and "C" * 22 + "/items" in r.url and "offset=4" in r.url,
+        timeout=60000,
     ):
         page.evaluate(
             "() => { const t=Date.now(); Date.now=()=>t+7*3600000; sessionStorage.removeItem('cell');window.dispatchEvent(new Event('dqueue-network')); }"
         )
     assert playlist_reads and all("C" * 22 in p for p in playlist_reads)
+    assert playlist_pages == [(f"/v1/playlists/{'C' * 22}/items", offset) for offset in (0, 2, 4)], playlist_pages
     scanning = "all"
     if os.getenv("DQUEUE_SHOTS"):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "connected.png")
@@ -599,14 +647,44 @@ def check(browser, api, apk):
     expect(button("Usar solo Wi-Fi")).to_be_visible()
     button("Volver").click()
     before = list(sources_read)
+    button("Cambios de Mis me gusta").click()
+    expect(page.get_by_text("Cambios recientes", exact=True)).to_be_visible()
+    expect(page.get_by_text("Revisión completa del", exact=False)).to_be_visible()
+    button("Cerrar").click()
+    fail_claim = True
     button("Escuchar Viaje").click()
-    expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
+    expect(page.get_by_text("No se pudo contactar con DQueue.", exact=False)).to_be_visible()
+    expect(button("Escuchar Viaje")).to_be_enabled()
+    assert not playback
+    assert page.evaluate("window.phonePlayback") == []
+    fail_claim = False
+    playback_error = {"reason": "NO_ACTIVE_DEVICE"}
+    button("Escuchar Viaje").click()
+    expect(page.get_by_text("Reproducción iniciada en este teléfono.")).to_be_visible()
     assert len(playback) == 1 and playback[0][0] == TRACK and len(playback[0]) == 3
+    assert page.evaluate("window.phonePlayback") == [{"clientId": "d" * 32, "uris": playback[0]}]
+    playback_error = None
     button("Biblioteca").click()
     button("Reproducir favoritas").click()
     expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
     assert len(playback) == 2 and len(playback[1]) == 5
     assert sources_read == before, "Quick play redownloaded a prefetched list"
+    assert page.evaluate("window.phonePlayback.length") == 1
+    playback_error = {"message": "Not found"}
+    button("Reanudar Spotify").click()
+    expect(page.get_by_text("Spotify no encontró el recurso solicitado.")).to_be_visible()
+    assert playback[-1] is None and page.evaluate("window.phonePlayback.length") == 1
+    playback_error = {"message": "Player command failed: No active device found"}
+    for status, message in (
+        ("install", "Instala Spotify en este teléfono"),
+        ("partial", "La primera pista se inició"),
+        ("ok", "Reproducción iniciada en este teléfono."),
+    ):
+        page.evaluate("status=>window.phonePlaybackResult=status", status)
+        button("Reanudar Spotify").click()
+        expect(page.get_by_text(message, exact=False)).to_be_visible()
+    assert page.evaluate("window.phonePlayback.slice(1).map(p=>p.uris)") == [playback[1]] * 3
+    playback_error = None
     print("Two quick plays, no new track pages", flush=True)
     playback.clear()
     button("Biblioteca").click()
@@ -704,6 +782,13 @@ def check(browser, api, apk):
     button("Cancelar lectura").click()
     expect(page.get_by_text("Lectura cancelada.")).to_be_visible()
     assert not calls and not playback
+    assert sum(e["kind"] == "play" and e.get("outcome") == "sent" for e in decisions) == 2
+    assert {e["outcome"] for e in decisions if e["kind"] == "resume" and e.get("phase") == "result"} == {
+        "failed", "sent", "partial"
+    }
+    intents = {e['attempt'] for e in decisions if e.get('phase') == 'intent'}
+    assert any(e.get('phase') == 'result' and e.get('outcome') == 'failed'
+               and e['attempt'] in intents for e in decisions)
     scanning = ""
     button("Iniciar medición").click()
     expect(page.get_by_text("Lectura completa")).to_be_visible(timeout=60000)
@@ -733,11 +818,17 @@ def check(browser, api, apk):
     button("Reproducir Inicio").click()
     expect(page.get_by_text("Selección enviada", exact=False)).to_be_visible()
     assert sorted(playback[0]) == sorted([TRACK, TRACK[:-1] + "Z", TRACK[:-1] + "Q"]) and not calls
+    live = {"device": {"id": "phone"}, "progress_ms": 24000, "is_playing": True,
+            "item": {"uri": TRACK, "type": "track", "duration_ms": 180000}}
     button("Más calma").click()
     button("Reproducir en Spotify").click()
     expect(button("Más energía")).to_be_enabled()
     assert playback[-1][1] == TRACK[:-1] + "Q"
     button("Más energía").click()
+    expect(button("Reproducir en Spotify")).to_be_enabled()
+    assert replacements and replacements[-1]["uris"][:2] == [TRACK, TRACK[:-1] + "Z"]
+    assert 24000 <= replacements[-1]["position_ms"] < 27000
+    live = None
     button("Reproducir en Spotify").click()
     expect(button("Más calma")).to_be_enabled()
     assert playback[-1][1] == TRACK[:-1] + "Z"
@@ -856,10 +947,37 @@ def check(browser, api, apk):
     expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
     assert len(playback) == 4
     button("Cerrar").click()
+    button("Siguiente en DQueue").click()
+    expect(button("Similares")).to_be_enabled()
+    assert len(playback) == 5
+    button("Similares").click()
+    button("No encajó · Cambiar").click()
+    expect(button("Mi sesión")).to_be_enabled()
+    assert len(playback) == 6
+    button("Mi sesión").click()
+    button("Satisfacción 2").click()
+    button("Esfuerzo 4").click()
+    with page.expect_response(
+        lambda r: r.url.endswith("/events") and any(e["kind"] == "review" for e in decisions)
+    ):
+        button("Guardar valoración").click()
+    expect(page.get_by_text("Valoración de la pasada guardada.", exact=True)).to_be_visible()
+    assert any(e["kind"] == "skip" and e.get("rating") == "dislike" and
+               e.get("previous") != e.get("current") for e in decisions)
+    assert any(e["kind"] == "review" and e["satisfaction"] == 2 and e["effort"] == 4
+               for e in decisions)
     page.reload()
     button("Canciones que te gustan").click()
     expect(button("Reproducir Sin datos")).to_contain_text("Alegre · nostalgia", timeout=60000)
-    button("Reproducir Sin datos").click()
+    # Establish an acknowledged boundary before isolating the offline local batch.
+    # A slow browser can otherwise carry this last Android selection into the batch.
+    with page.expect_response(
+        lambda r: r.url.endswith("/events") and r.request.method == "POST"
+        and any(e["kind"] == "play" and e["surface"] == "android" and e.get("phase")=="result"
+                for e in r.request.post_data_json["events"])
+    ) as sent:
+        button("Reproducir Sin datos").click()
+    assert sent.value.status == 200
     button("Similares").click()
     expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
     button("Cerrar").click()
@@ -914,12 +1032,20 @@ def check(browser, api, apk):
     expect(button("Reproducir Local")).to_contain_text("Ya pasó")
     button("Reproducir").first.click()
     expect(button("Pausar").first).to_be_visible()
-    page.wait_for_function("window.localPlayer?.playing && !!window.dqueueMedia")
+    # Poll directly without eval inside the APK's restricted script context.
+    assert page.evaluate("""async () => {
+        const until = performance.now() + 15000;
+        while (performance.now() < until) {
+            if (window.localPlayer?.playing && window.dqueueMedia) return true;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return false;
+    }""")
     page.evaluate("window.dqueueMedia('pause',0)")
     expect(button("Reproducir").first).to_be_visible()
     button("Biblioteca").click()
     navigate("Sincronización")
-    expect(page.get_by_text("5 eventos pendientes")).to_be_visible()
+    expect(page.get_by_text("7 eventos pendientes")).to_be_visible()
     assert not calls
 
     page.add_init_script("const nowDQ = Date.now; Date.now = () => nowDQ()+10*86400000;")
@@ -999,7 +1125,9 @@ def check(browser, api, apk):
     navigate("Sincronización")
     expect(page.get_by_text("0 eventos pendientes")).to_be_visible(timeout=13000)
     assert len(calls) == 2 and calls[0] == calls[1]
-    assert {e["kind"] for e in calls[0]} == {"play", "queue", "finish", "label", "review"}
+    assert {e["kind"] for e in calls[0]} == {
+        "play", "queue", "finish", "label", "review", "pause", "resume"
+    }
     page.context.set_offline(True)
     navigate("Archivos locales")
     button("Continuar").click()
@@ -1038,5 +1166,9 @@ if __name__ == "__main__":
         for database in databases:
             with closing(sqlite3.connect(database)) as db:
                 if db.execute("select 1 from sqlite_master where name='mobile_events'").fetchone():
-                    counts.append(db.execute("select count(*) from mobile_events").fetchone()[0])
-        assert counts == [6]
+                    counts.append(dict(db.execute(
+                        "select json_extract(payload,'$.surface'),count(*) from mobile_events "
+                        "where coalesce(json_extract(payload,'$.phase'),'')!='result' group by 1"
+                    )))
+        assert sorted(row.get("local", 0) for row in counts) == [0, 8]
+        assert min(row.get("android", 0) for row in counts) == 1

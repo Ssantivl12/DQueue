@@ -1,5 +1,16 @@
 # DQueue para Android
 
+Desde 0.16.0 la cola se recalcula al saltar. En **Similares** puedes indicar
+**No encajó · Cambiar** para pedir una alternativa de inmediato. Se conservan
+las elecciones manuales. **Mi sesión** permite valorar satisfacción, esfuerzo
+y, si quieres, cuántas propuestas tuviste que corregir.
+
+Con la cuenta conectada, el historial privado registra mandos de DQueue,
+resultados, posiciones, huellas por cuenta y valoraciones. Los intentos
+fallidos también cuentan. Las acciones externas en Spotify y la navegación
+general quedan fuera. Vuelve a conectar Spotify para autorizar la lectura
+del estado del reproductor al editar la cola si falta ese permiso.
+
 En **Perfil → Activar propuestas** puedes permitir que este teléfono envíe
 el ISRC y la duración en milisegundos de grabaciones pendientes. La opción
 empieza desactivada en cada cuenta. La app busca primero en las listas
@@ -12,7 +23,7 @@ propuesta modifica por sí sola la cola ni las medidas musicales.
 del dispositivo pueden quedar registrados. La sincronización habitual de
 huellas continúa.
 
-[DQueue 0.12.2](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+[DQueue 0.16.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 
@@ -103,8 +114,28 @@ externos de pista pueden diferir de la posición guardada en DQueue.
    del navegador de Spotify antes de entregarlo. Vuelve a conectar con la cuenta
    que quieras usar. La sesión activa permite abrir las copias locales sin red.
    Cada cuenta recupera su propia biblioteca en ese teléfono.
-3. Con [Spotify Premium y un dispositivo activo](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback),
-   abre una playlist o tus canciones guardadas. Las pistas con un ISRC
+3. Con Spotify Premium, abre una playlist o tus canciones guardadas y pulsa
+   **Reproducir**. Si ya hay un dispositivo activo, DQueue le envía la cola.
+   Desde 0.15.2, si Spotify indica que no hay ninguno, DQueue intenta iniciar
+   la pista en el Spotify instalado en el teléfono y añadir las siguientes
+   en orden. Usa allí la misma cuenta que conectaste en DQueue. Spotify puede
+   pedir permiso de control la primera vez. [Spotify App Remote](https://developer.spotify.com/documentation/android/tutorials/getting-started)
+
+   Este arranque todavía no se ha comprobado en un teléfono real: la prueba
+   automatizada simula el puente nativo y Spotify. Antes de darlo por resuelto,
+   prueba con Spotify instalado y con sesión iniciada, sin otro reproductor activo,
+   primero sin permiso previo y después con el permiso concedido. Comprueba que
+   suene la primera pista y que la siguiente respete la cola. Si Spotify rechaza
+   el registro de DQueue, revisa la configuración de paquete y huella descrita en
+   [Operación](OPERACION.md); Spotify exige ambos para App Remote.
+
+   Una respuesta 404 sin un motivo reconocible no demuestra por sí sola que
+   falte un dispositivo activo: la referencia de Spotify no especifica ese
+   detalle para este comando. Conviene guardar el resultado sin credenciales
+   para distinguir ese caso de otros recursos no encontrados durante la prueba.
+   [Referencia de reproducción](https://developer.spotify.com/documentation/web-api/reference/start-a-users-playback)
+
+   Las pistas con un ISRC
    coincidente usan los rasgos de AcousticBrainz del índice local. Las demás
    siguen siendo elegibles. Pulsa **Reproducir** para reenviar cambios de cola.
    La vista refleja la última selección enviada, sin sincronizar avances externos.
@@ -155,6 +186,20 @@ metadatos en IndexedDB por cuenta para abrirla sin repetir la consulta. Caduca
 a los siete días y se limpia al cerrar sesión. La
 lectura en curso se comparte con el reproductor. Una lectura parcial conserva
 los pendientes anteriores. El audio de Spotify sigue en Spotify.
+
+Android y la web comparten una caché de metadatos
+de Spotify por cuenta. Tras una lectura completa el cliente comprime y cifra
+los datos de las canciones, incluidos títulos, artistas y referencias de portada.
+El servidor conserva la copia en memoria hasta 24 horas. La versión de Spotify
+permite reutilizar playlists sin cambios. La sincronización respeta el ajuste
+de Wi-Fi.
+
+Desde 0.15.0, el reloj junto a cada lista muestra los últimos 100 cambios
+detectados. El mapa cifrado por cuenta persiste aunque se cierre sesión.
+La primera lectura completa establece la referencia. Los favoritos se revisan
+por total y primera página, con revisión completa al detectar diferencias,
+al actualizar a mano o al cumplirse un día en la siguiente revisión.
+Consulta [cómo se registran las fechas](ESCRITORIO.md#consultar-los-cambios).
 
 El teléfono sincroniza los recuentos de cobertura por separado con la base
 privada de esa cuenta. Solo se guardan el último resumen completo y el último
@@ -209,6 +254,12 @@ en Spotify por separado.
 
 La app guarda la última medición completa y la cola de Spotify en la base
 local. **Retomar cola** recupera la selección sin iniciar la reproducción.
+Con una red permitida, la cola y las valoraciones se sincronizan con
+[DQueue Web](https://dqueue.salguerosantiago.dev/web/) por cuenta. Si otro
+dispositivo controla Spotify, pulsa **Tomar el control** para cambiar de mando.
+Ambas sesiones siguen abiertas. Las órdenes de reproducción comprueban el
+control por internet incluso cuando la sincronización automática espera Wi-Fi.
+Las pistas locales y sus colas permanecen en Android.
 La lista guardada y las playlists con cambios se comprueban cada seis horas
 de forma automática al estar en primer plano y con una red permitida.
 Se conserva la hora de la siguiente lectura al cerrar. Sin Wi-Fi ni permiso
@@ -219,8 +270,7 @@ La sincronización se pausa al ocultar la app o bloquear la pantalla. Se activa
 al guardar acciones, al reconectar y al volver a la app. Si el proceso está
 cerrado, el envío se retoma al abrir la app. **Sincronización**
 muestra los pendientes. Se envían decisiones, etiquetas, ambientes y valoraciones
-de archivos locales. No se suben audios, nombres de archivo ni playlists de
-Spotify. Las respuestas emocionales se sincronizan por cuenta. Las
+de archivos locales. No se suben audios ni nombres de archivo. Las respuestas emocionales se sincronizan por cuenta. Las
 actualizaciones del catálogo común se descargan por separado. No se
 restauran archivos de audio.
 
@@ -245,7 +295,7 @@ copias anteriores quedan separadas. Vuelve a elegir los originales tras entrar.
 | --- | --- |
 | El navegador terminó y sigue apareciendo **Esperando a Spotify** | Vuelve a DQueue desde el enlace de retorno. Comprueba el estado de Spotify en Perfil antes de repetir el acceso. |
 | Las propuestas siguen en cero | Comprueba en Perfil que estén activadas. En Sincronización revisa la red y la lectura de la biblioteca. Deja DQueue abierta con una red permitida. Una canción pendiente necesita ISRC y duración para generar una propuesta. |
-| La cola cambia y no suena nada | Para Spotify, abre su reproductor, activa un dispositivo y comprueba la red. Para archivos locales, mantén DQueue abierto y prueba una copia legible. |
+| La cola cambia y no suena nada | Comprueba la red y Spotify Premium. En 0.15.2, si no hay un dispositivo activo, el arranque en el teléfono requiere Spotify instalado y la autorización de control. Para archivos locales, mantén DQueue abierto y prueba una copia legible. |
 | El informe figura como parcial | Revisa las listas sin permiso. Si se alcanzó el límite de consultas, deja que se reintente antes de repetir el escaneo. |
 | Los porcentajes siguen iguales tras una revisión | Vuelve al primer plano con red y repite la medición. Una etiqueta y un tempo se cuentan por separado. |
 | Android rechaza la actualización | Descarga la versión vigente y comprueba su firma y versión. Evita desinstalar si tienes copias o eventos pendientes. |

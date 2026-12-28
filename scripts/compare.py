@@ -43,7 +43,9 @@ def nearest_order(tracks: list[Track], start: int, *, lookahead: bool = False) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("catalog", type=Path, nargs="?", default=Path("data/demo.json"))
+    parser.add_argument(
+        "catalog", type=Path, nargs="?", default=Path("docs/research/sources/contrastes.json")
+    )
     options = parser.parse_args()
     content = options.catalog.read_bytes()
     catalog = Playlist.model_validate_json(content)

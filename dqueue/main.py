@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import learning
@@ -35,10 +34,6 @@ from .spotify import spotify_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
-
-
-class Demo(Playlist):
-    catalog_rows: int
 
 
 class Rating(BaseModel):
@@ -119,13 +114,6 @@ def create_app(database: Path | None = None) -> FastAPI:
     @app.get("/api/catalog/stats")
     def catalog_stats() -> dict:
         return stats()
-
-    @app.get("/api/demo")
-    def demo() -> Demo:
-        path = DATA / "demo.json"
-        if not path.is_file():
-            raise HTTPException(503, "Prepara el catálogo con scripts/prepare_demo.py.")
-        return Demo.model_validate_json(path.read_text(encoding="utf-8"))
 
     @app.post("/api/coverage")
     def coverage(playlist: Playlist) -> Coverage:
@@ -314,12 +302,6 @@ def create_app(database: Path | None = None) -> FastAPI:
     app.include_router(local_router())
     app.include_router(mobile_router(db_path))
 
-    media = DATA / "media"
-    if media.is_dir():
-        app.mount("/media", StaticFiles(directory=media), name="media")
-    frontend = ROOT / "client" / "dist"
-    if frontend.is_dir():
-        app.mount("/", StaticFiles(directory=frontend, html=True), name="client")
     return app
 
 

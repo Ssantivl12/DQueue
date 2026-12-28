@@ -1,6 +1,6 @@
 import type {Session,Track,PassReview} from './App';
 import {accumulate,personalize,type Choice,type Evidence,type Observation} from './emotion';
-import {create,uid,coverage,validatePatch,type Catalog,type Gap,fingerprints} from './phoneQueue';
+import {create,uid,coverage,validatePatch,validContext,type Catalog,type Gap,fingerprints} from './phoneQueue';
 
 import * as mobile from './androidSpotify';
 
@@ -185,7 +185,9 @@ export async function catalog():Promise<Catalog> {
   if (!owner) throw new Error('Inicia sesión.');
   const store=await db();
   const rows=await read(store.transaction('shared-catalog').objectStore('shared-catalog').getAll());
-  return {owner,personal:await pendingEvidence(store),patches:new Map(rows.map(r=>[r.key,r.values]))};
+  const context=await read(store.transaction('state').objectStore('state').get('genre-context'));
+  return {owner,personal:await pendingEvidence(store),patches:new Map(rows.map(r=>[r.key,r.values])),
+    context:context?.items};
 }
 
 export async function nextScan():Promise<number> {
@@ -255,7 +257,8 @@ export async function queueResearch(gaps:Gap[],suggestions?:Map<string,Suggestio
   if (added) syncCatalog();
 }
 
-export function watchResearch(notify:(status:string)=>void, changed:()=>void, checked:(time:string)=>void) {
+export function watchResearch(notify:(status:string)=>void, changed:()=>void, checked:(time:string)=>void,
+  onSignal?:()=>void) {
   const owner=mobile.identity()!.owner;
   let timer:ReturnType<typeof setTimeout>, active=true, running=false, again=false, backoff=3000;
   const current=()=>active && mobile.identity()?.owner===owner;
@@ -288,6 +291,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
         } catch {failed=true;}
       }
       try { await syncFeelings(store,owner,current,changed); } catch { failed=true; }
+      let contextVersion=(await read(store.transaction('state').objectStore('state').get('genre-context')))?.version ?? '';
       while (current()) {
         const tx=store.transaction(['state','shared-outbox']);
         const version=consentVersion;
@@ -299,7 +303,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
         if (gaps.length) notify(queued?.size ? 'Enviando propuestas · '+queued.size+' pendientes' : 'Enviando pendientes…');
         let after=cursor ?? 0;
         const batch=gaps.slice(0,limit).map(gap=>({...gap,proposal:enabled===true ? queued?.get(gap.key) : undefined}));
-        const reply=await mobile.research(owner,after,batch,()=>current() && version===consentVersion);
+        const reply=await mobile.research(owner,after,batch,()=>current() && version===consentVersion,contextVersion);
         if (!current()) return;
         if (reply?.accepted!==batch.length || !Array.isArray(reply.changes) || reply.changes.length>500 ||
             typeof reply.more!=='boolean' || (reply.more && !reply.changes.length)) throw new Error();
@@ -308,7 +312,8 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
               !/^[0-9a-f]{64}$/.test(change.key) || !validatePatch(change.values)) throw new Error();
           after=change.revision;
         }
-        if (gaps.length || reply.changes.length) {
+        if (reply.context!==undefined && !validContext(reply.context)) throw new Error();
+        if (gaps.length || reply.changes.length || reply.context) {
           const write=store.transaction(['state','shared-catalog','shared-outbox'],'readwrite');
           for (const change of reply.changes) {
             if (Object.keys(change.values).length) write.objectStore('shared-catalog').put(change,change.key);
@@ -333,8 +338,12 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
             state.put(sent,'sent-proposals');
           }
           write.objectStore('state').put(after,'emotion-revision');
+          if (reply.context) {
+            contextVersion=reply.context.version;
+            write.objectStore('state').put(reply.context,'genre-context');
+          }
           await done(write);
-          if (current() && reply.changes.length) changed();
+          if (current() && (reply.changes.length || reply.context)) changed();
         }
         if (!reply.more && batch.length<limit) {
           if (failed) throw new Error();
@@ -356,7 +365,7 @@ export function watchResearch(notify:(status:string)=>void, changed:()=>void, ch
     }
   }
   wakeResearch=wake;
-  const unsubscribe=mobile.subscribe(owner,wake);
+  const unsubscribe=mobile.subscribe(owner,queueOnly=>{if (!queueOnly) wake();onSignal?.();});
   const release=mobile.watchNetwork(wake);
   wake();
   return ()=>{
@@ -451,19 +460,30 @@ export async function clearFiles() {
   await done(tx);
 }
 
-export async function save(s:Session, kind:string, target?:number, rating?:string, review?:PassReview) {
-  if (s.tracks.some(t=>t.spotify_uri)) return;
-  if (!mobile.identity()) {guestState=s;return;}
+export type Outcome='applied'|'sent'|'partial'|'failed';
+export type AttemptDetails={phase:'intent'|'result';attempt:string;requested_direction?:string;
+  requested_energy?:string;requested_ambiences?:string[];
+  position_ms?:number;volume?:number;repeat_mode?:'off'|'all'|'one'};
+
+export async function save(s:Session, kind:string, target?:number, rating?:string, review?:PassReview,
+  previous?:number|null, outcome:Outcome='applied', details?:AttemptDetails) {
+  const remote=!!s.tracks[0]?.spotify_uri;
+  if (!mobile.identity()) {if (!remote) guestState=s;return;}
   const id = uid();
   const track = s.tracks[(target ?? 0)-1];
   const event = {id,session:s.id,pass_number:s.pass_number,revision:s.revision,kind,
+    surface:remote ? mobile.inApk?'android':'web' : 'local',occurred_at:Date.now(),
+    outcome:details?.phase==='intent'?undefined:outcome,algorithm:'phone-v2',
+    previous,planned:[...s.manual_queue.slice(0,8),...s.upcoming].slice(0,8),manual:s.manual_queue.length,
     track:target, current:s.current_id,direction:s.direction,rating,
+    current_key:remote && s.current_id ? s.tracks[s.current_id-1]?.privateKey : undefined,
+    track_key:remote ? track?.privateKey : undefined,
     energy:kind === 'label' ? track.label ?? 'auto' : undefined,
     ambiences:kind === 'ambience' ? track.ambiences : undefined,
     satisfaction:review?.satisfaction,effort:review?.effort,corrections:review?.corrections,
-    automatic:s.automatic ?? 0};
-  const tx = (await db()).transaction(['state','events'],'readwrite');
-  tx.objectStore('state').put(s,'local');
+    automatic:s.automatic ?? 0,...details};
+  const tx = (await db()).transaction(remote ? ['events'] : ['state','events'],'readwrite');
+  if (!remote) tx.objectStore('state').put(s,'local');
   tx.objectStore('events').add(event,id);
   await done(tx);
   schedule();
@@ -511,7 +531,8 @@ async function flush() {
       if (!mobile.canSync()) return;
       const result=await mobile.upload(owner,events);
       if (!onChange || mobile.identity()?.owner!==owner) return;
-      if (!Array.isArray(result?.accepted) || !events.every(e=>result.accepted.includes(e.id)))
+      if (!Array.isArray(result?.accepted) || result.accepted.length!==events.length ||
+          !events.every((e,i)=>result.accepted[i]===e.id))
         throw new Error('Esperando confirmación.');
       const tx=store.transaction('events','readwrite');
       for (const event of events) tx.objectStore('events').delete(event.id);

@@ -274,6 +274,17 @@ def fill(session: Session, graph: SimilarityGraph, reset: bool = False) -> None:
         else session.current_id
     )
     rejected = by_id.get(session.rejected_id)
+    # Tie rotation uses the starting position even when that song is no longer
+    # a musical reference. A lone skip conveys no direction without features.
+    opener = anchor
+    if rejected:
+        if anchor and any(e.id == anchor.id and e.action == "skipped" for e in session.history):
+            anchor = None
+        if previous is rejected:
+            previous = next(
+                (by_id[e.id] for e in reversed(session.history) if e.action == "finished"),
+                anchor or rejected,
+            )
     anchor_cost = {t.id: graph.edge(anchor, t) for t in remaining} if anchor else {}
     compare_artists = not any(t.spotify_uri for t in session.tracks)
     offset = 0
@@ -284,8 +295,8 @@ def fill(session: Session, graph: SimilarityGraph, reset: bool = False) -> None:
         and not any(has_features(t) for t in session.tracks)
     ):
         offset = session.pass_number - 1
-        if anchor and (not anchor.recording_id or session.pass_number > 1):
-            offset += anchor.id
+        if opener and (not opener.recording_id or session.pass_number > 1):
+            offset += opener.id
         if rejected and session.consecutive_skips >= 2:
             offset = rejected.id + len(remaining) // 2
     while remaining and len(session.upcoming) < HORIZON:
@@ -305,8 +316,9 @@ def fill(session: Session, graph: SimilarityGraph, reset: bool = False) -> None:
                 and previous.artist.casefold() == candidate.artist.casefold()
             ):
                 cost += 0.04
-            if rejected and session.consecutive_skips >= 2:
-                cost += 0.2 * (1 - graph.edge(rejected, candidate))
+            if rejected:
+                strength = min(1.2, 0.1 + 0.55 * (session.consecutive_skips - 1))
+                cost += strength * (1 - graph.edge(rejected, candidate))
             cost -= graph.adjustment(previous, candidate, session.direction)
             return cost, (candidate.id - 1 - offset) % len(session.tracks)
 
@@ -390,9 +402,8 @@ def apply(session: Session, command: Action, graph: SimilarityGraph | None = Non
         )
         if kind == "skip":
             session.consecutive_skips += 1
-            if session.consecutive_skips >= 2:
-                session.rejected_id = current
-                fill(session, graph, reset=True)
+            session.rejected_id = current
+            fill(session, graph, reset=True)
         else:
             previously_avoiding = session.rejected_id is not None
             session.consecutive_skips = 0

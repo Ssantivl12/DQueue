@@ -1,4 +1,6 @@
 import hashlib
+import hmac
+import json
 
 import httpx
 import pytest
@@ -36,6 +38,34 @@ def service(tmp_path, monkeypatch):
         return data["owner"][:12], {"Authorization": "Bearer " + data["sync_token"]}
 
     return client, login
+
+
+def test_private_genre_context_is_versioned_isolated_and_retractable(service, tmp_path):
+    client, login = service
+    _, first = login("first")
+    _, second = login("second")
+    owner = hmac.digest(b"X" * 32, b"first", "sha256").hex()
+    path = tmp_path / f"spotify-{owner}.genres.json"
+    items = {KEY: {"genres": ["jazz"], "weight": 0.6}}
+    path.write_text(json.dumps(items))
+    body = {"after": 0, "pool": "recordings-v1", "gaps": []}
+
+    def sync(headers, **extra):
+        response = client.post(URL, headers=headers, json={**body, **extra})
+        assert response.status_code == 200
+        return response.json()
+
+    assert "context" not in sync(first)
+    assert "context" not in sync(second, context="")
+    result = sync(first, context="")
+    assert result["changes"] == [] and result["context"]["items"] == items
+    version = result["context"]["version"]
+    assert "context" not in sync(first, context=version)
+    path.write_text(json.dumps({KEY: {"genres": ["jazz"], "weight": 2}}))
+    assert "context" not in sync(first, context="")
+    path.unlink()
+    assert sync(first, context=version)["context"] == {"version": "", "items": {}}
+    assert not (tmp_path / "recordings-v1.sqlite3").exists()
 
 
 def test_exchange(service, tmp_path):
@@ -403,7 +433,6 @@ def test_live_sse_with_real_http(service):
 
 
 def test_private_library_totals(service, tmp_path):
-    import json
     import sqlite3
     from contextlib import closing
 

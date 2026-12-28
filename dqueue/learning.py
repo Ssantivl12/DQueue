@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from .sequence import Action, Occurrence, Period, Session, SimilarityGraph
 
-ALGORITHM = "graph-v3"
+ALGORITHM = "graph-v4"
 
 
 class Review(BaseModel):

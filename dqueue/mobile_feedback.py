@@ -13,6 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import Field, model_validator
 
+from . import mobile_library, mobile_queue
 from .mobile_research import Fingerprint, Strict
 
 Axis = Annotated[int, Field(ge=0, le=4)]
@@ -128,10 +129,15 @@ def exchange(target: Path, body: Exchange):
 class Signals:
     def __init__(self):
         self.listeners: dict[asyncio.Event, Path] = {}
+        self.queue_only: set[asyncio.Event] = set()
 
-    def notify(self, owner: Path | None = None):
+    def notify(self, owner: Path | None = None, *, queue=False):
         for event, account in self.listeners.items():
             if owner is None or owner == account:
+                if queue and not event.is_set():
+                    self.queue_only.add(event)
+                elif not queue:
+                    self.queue_only.discard(event)
                 event.set()
 
     async def stream(self, owner, valid):
@@ -148,15 +154,26 @@ class Signals:
                     return
                 if event.is_set():
                     event.clear()
-                    yield "data: refresh\n\n"
+                    prefix = "event: queue\n" if event in self.queue_only else ""
+                    self.queue_only.discard(event)
+                    yield prefix + "data: refresh\n\n"
                 else:
                     yield ": alive\n\n"
         finally:
+            self.queue_only.discard(event)
             self.listeners.pop(event, None)
 
 
 def attach(router: APIRouter, authenticate):
     signals = Signals()
+    revision = mobile_library.attach(router, authenticate, signals)
+
+    @router.post("/api/mobile/queue")
+    async def queue(body: mobile_queue.Exchange, target: Annotated[Path, Depends(authenticate)]):
+        reply, changed = await run_in_threadpool(mobile_queue.exchange, target, body)
+        if changed:
+            signals.notify(target, queue=True)
+        return {**reply, "saved": revision(target)}
 
     @router.post("/api/mobile/feelings")
     async def save(body: Exchange, target: Annotated[Path, Depends(authenticate)]):

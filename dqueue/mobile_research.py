@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 POOL = "recordings-v1"
 FIELDS = ("tempo", "ab_loudness", "onset_rate", "tags")
@@ -36,6 +36,7 @@ class Gap(Strict):
 
 
 class Exchange(Strict):
+    context: Fingerprint | Literal[""] | None = None
     emotion: bool = False
     pool: Literal["recordings-v1"] | None = None
     after: int = Field(ge=0, le=2**53 - 1)
@@ -128,13 +129,44 @@ def _proposals(db):
         PRIMARY KEY(key,duration_ms))""")
 
 
+class GenreContext(Strict):
+    genres: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        min_length=1, max_length=8
+    )
+    weight: float = Field(ge=0.1, le=1)
+
+
+_contexts = TypeAdapter(dict[Fingerprint, GenreContext])
+
+
+def private_context(account: Path, version: str | None) -> dict:
+    """Only the operator can install or retract a private, source-checked snapshot."""
+    if version is None:
+        return {}
+    path = account.with_suffix(".genres.json")
+    if not path.exists():
+        return {"context": {"version": "", "items": {}}} if version else {}
+    if path.is_symlink() or path.stat().st_nlink != 1 or path.stat().st_size > 2_000_000:
+        return {}
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if version == digest:
+        return {}
+    try:
+        rows = _contexts.validate_json(raw)
+    except ValidationError:
+        return {}
+    return {"context": {"version": digest, "items": _contexts.dump_python(rows)}}
+
+
 def attach(router: APIRouter, authenticate):
     @router.post("/api/mobile/research")
     def exchange(body: Exchange, target: Annotated[Path, Depends(authenticate)]) -> dict:
+        context = private_context(target, body.context) if body.pool == POOL else {}
         if body.pool == POOL:
             target = pool_path(target.parent)
         if not body.gaps and not target.exists():
-            return {"accepted": 0, "changes": [], "more": False}
+            return {"accepted": 0, "changes": [], "more": False, **context}
         masks = {}
         for gap in body.gaps:
             masks[gap.key, gap.coded] = masks.get((gap.key, gap.coded), 0) | gap.missing
@@ -170,6 +202,7 @@ def attach(router: APIRouter, authenticate):
                 (body.after,),
             ).fetchall()
         return {
+            **context,
             "accepted": len(body.gaps),
             "changes": [
                 {

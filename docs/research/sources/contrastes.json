@@ -1,0 +1,322 @@
+{
+  "title": "Contrastes",
+  "catalog_rows": 1443,
+  "tracks": [
+    {
+      "recording_id": "USUAN2100030",
+      "title": "Space Jazz",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "bright",
+        "grooving",
+        "relaxed"
+      ],
+      "tempo": 89.0,
+      "loudness": -21.8,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN2100030",
+      "audio_url": "/media/USUAN2100030.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Space%20Jazz.mp3",
+      "sha256": "51924be4565a2f101f4daa45998aa4c3577dab05ba5d1067ffb7bc57583ad503"
+    },
+    {
+      "recording_id": "USUAN1100634",
+      "title": "Hypnothis",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "calming",
+        "grooving",
+        "relaxed"
+      ],
+      "tempo": 104.0,
+      "loudness": -14.9,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100634",
+      "audio_url": "/media/USUAN1100634.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Hypnothis.mp3",
+      "sha256": "bb69aaa5abf6bcea0cf312f15e73388ef34c1d3ca9a72a3799ef5ebab94b5ef4"
+    },
+    {
+      "recording_id": "USUAN1100843",
+      "title": "Wallpaper",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "bouncy",
+        "bright",
+        "calming",
+        "uplifting"
+      ],
+      "tempo": 92.0,
+      "loudness": -11.8,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100843",
+      "audio_url": "/media/USUAN1100843.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Wallpaper.mp3",
+      "sha256": "9fa810e5193c88f1b360537366f210f16c2588106d5292f0659e9957fa274f96"
+    },
+    {
+      "recording_id": "USUAN1900030",
+      "title": "Study And Relax",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "calming",
+        "grooving",
+        "relaxed"
+      ],
+      "tempo": 72.0,
+      "loudness": -20.6,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1900030",
+      "audio_url": "/media/USUAN1900030.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Study%20And%20Relax.mp3",
+      "sha256": "9cba2a3c2d1c9d364220db1691f618a0f25b8d9cf6f2a857fe389ef614fd18a4"
+    },
+    {
+      "recording_id": "USUAN1100375",
+      "title": "Chill",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "calming",
+        "dark",
+        "grooving",
+        "relaxed"
+      ],
+      "tempo": 120.0,
+      "loudness": -19.3,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100375",
+      "audio_url": "/media/USUAN1100375.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Chill.mp3",
+      "sha256": "fa31776a29542fbafd3567fc5bd3bc41750ac212ef62a69693da6e1c298c8f4e"
+    },
+    {
+      "recording_id": "USUAN1100185",
+      "title": "Just As Soon",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "dark",
+        "somber",
+        "calming"
+      ],
+      "tempo": 109.0,
+      "loudness": -25.3,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100185",
+      "audio_url": "/media/USUAN1100185.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Just%20As%20Soon.mp3",
+      "sha256": "12018b3314e61df5df9f078f9b5415f55b7d553520641eaaa202ee6ae98ba5f6"
+    },
+    {
+      "recording_id": "USUAN1100020",
+      "title": "Walking Along",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "relaxed",
+        "dark",
+        "mysterious"
+      ],
+      "tempo": 118.0,
+      "loudness": -23.9,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100020",
+      "audio_url": "/media/USUAN1100020.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Walking%20Along.mp3",
+      "sha256": "514aa7f49fe774bd64bdbd1fac2cfae945dd4de6c970e15deec2ae7e12ff4097"
+    },
+    {
+      "recording_id": "USUAN1300012",
+      "title": "Local Forecast - Elevator",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "bouncy",
+        "bright",
+        "grooving"
+      ],
+      "tempo": 82.0,
+      "loudness": -26.2,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1300012",
+      "audio_url": "/media/USUAN1300012.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Local%20Forecast%20-%20Elevator.mp3",
+      "sha256": "8c46b44e65324bc339fbbc3e770611d671f6c74a40f3ec8dd50332c082b25cc9"
+    },
+    {
+      "recording_id": "USUAN1100772",
+      "title": "Sneaky Snitch",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "bouncy",
+        "dark",
+        "humorous",
+        "mysterious"
+      ],
+      "tempo": 87.0,
+      "loudness": -19.4,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100772",
+      "audio_url": "/media/USUAN1100772.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Sneaky%20Snitch.mp3",
+      "sha256": "db1710333d68a215277f77e4e17e1a64bf4ed38f87c70f8d0f56b16b6aa4f884"
+    },
+    {
+      "recording_id": "USUAN1400011",
+      "title": "Monkeys Spinning Monkeys",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "bouncy",
+        "bright",
+        "humorous",
+        "uplifting"
+      ],
+      "tempo": 144.0,
+      "loudness": -21.5,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400011",
+      "audio_url": "/media/USUAN1400011.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Monkeys%20Spinning%20Monkeys.mp3",
+      "sha256": "a5bb345c23849ad0786aa0bc5157a9f2d4039660fe00282e55754d475f36dc14"
+    },
+    {
+      "recording_id": "USUAN2100029",
+      "title": "Adventures in Adventureland",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "action",
+        "bright",
+        "grooving"
+      ],
+      "tempo": 135.0,
+      "loudness": -16.0,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN2100029",
+      "audio_url": "/media/USUAN2100029.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Adventures%20in%20Adventureland.mp3",
+      "sha256": "13cf2a3bed4996331e8dcd8263cbb3a780475f0157889fb16b8e47220f453a2d"
+    },
+    {
+      "recording_id": "USUAN2200001",
+      "title": "Journey To Ascend",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "driving",
+        "grooving",
+        "mystical"
+      ],
+      "tempo": 116.0,
+      "loudness": -13.8,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN2200001",
+      "audio_url": "/media/USUAN2200001.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Journey%20To%20Ascend.mp3",
+      "sha256": "a889390acd76f310beec7ed952886012baca24478c15de63cbe2027d50217799"
+    },
+    {
+      "recording_id": "USUAN2500003",
+      "title": "Dentaneosuchus Hunt",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "action",
+        "driving",
+        "grooving"
+      ],
+      "tempo": 114.0,
+      "loudness": -16.0,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN2500003",
+      "audio_url": "/media/USUAN2500003.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Dentaneosuchus%20Hunt.mp3",
+      "sha256": "9db6b36ce1f47769a4f3b5c36c4a06981dea0e7a8fa9d44d7d30ddf180760ace"
+    },
+    {
+      "recording_id": "USUAN1400039",
+      "title": "Volatile Reaction",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "action",
+        "aggressive",
+        "dark",
+        "intense"
+      ],
+      "tempo": 155.0,
+      "loudness": -9.5,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400039",
+      "audio_url": "/media/USUAN1400039.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Volatile%20Reaction.mp3",
+      "sha256": "ced1148df201a6c69062a96b7ef49c49924572ca5023c2ac5a2d6c5828ecb218"
+    },
+    {
+      "recording_id": "USUAN1300025",
+      "title": "The Complex",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "action",
+        "aggressive",
+        "dark",
+        "driving",
+        "epic",
+        "intense",
+        "mysterious"
+      ],
+      "tempo": 104.0,
+      "loudness": -18.3,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1300025",
+      "audio_url": "/media/USUAN1300025.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/The%20Complex.mp3",
+      "sha256": "c270fb44a69828f6cae7412e077a38b92d55015d30ced549d0d477f864e7e41e"
+    },
+    {
+      "recording_id": "USUAN1100655",
+      "title": "Lightless Dawn",
+      "artist": "Kevin MacLeod",
+      "tags": [
+        "dark",
+        "eerie",
+        "mysterious",
+        "mystical",
+        "somber",
+        "unnerving"
+      ],
+      "tempo": 90.0,
+      "loudness": -29.6,
+      "source_url": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100655",
+      "audio_url": "/media/USUAN1100655.mp3",
+      "seconds": 32,
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "download_url": "https://incompetech.com/music/royalty-free/mp3-royaltyfree/Lightless%20Dawn.mp3",
+      "sha256": "59fd69e4432c95887d626e8055113da8fb0da9a8ccac85c6b7da6a6031c4f325"
+    }
+  ]
+}

@@ -29,5 +29,8 @@ jobs:
       - run: npm --prefix client ci
       - run: npm --prefix client run typecheck
       - run: node scripts/check_emotion.mjs
+      - run: node scripts/check_spotify_api.mjs
+      - run: node --test tests/test_phone_queue.cjs
+      - run: node scripts/research_likes_eval.mjs --selftest
       - run: npm --prefix client run build:web
       - run: uv run --locked --with playwright==1.66.0 python -m scripts.check_web

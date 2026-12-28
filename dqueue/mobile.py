@@ -11,12 +11,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import mobile_auth, mobile_feedback, mobile_research
 
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
-TrackNumber = Annotated[int, Field(ge=1, le=10000)]
+TrackNumber = Annotated[int, Field(ge=1, le=100000)]
 Score = Annotated[int, Field(ge=1, le=5)]
 
 
@@ -24,8 +24,8 @@ class Event(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     id: Key
     session: Key
-    pass_number: int = Field(ge=1)
-    revision: int = Field(ge=1)
+    pass_number: int = Field(ge=1, le=2**31)
+    revision: int = Field(ge=0, le=2**53 - 1)
     kind: Literal[
         "play",
         "skip",
@@ -38,17 +38,75 @@ class Event(BaseModel):
         "song",
         "placement",
         "review",
+        "previous",
+        "shuffle",
+        "unqueue",
+        "pause",
+        "resume",
+        "replay",
+        "remote_next",
+        "remote_previous",
+        "remote_queue",
+        "feeling",
+        "reset_feeling",
+        "seek",
+        "repeat",
+        "volume",
+        "take_control",
     ]
     direction: Literal["seguir", "calma", "energia"]
     track: TrackNumber | None = None
     current: TrackNumber | None = None
-    automatic: int = Field(ge=0, le=10000)
+    automatic: int = Field(ge=0, le=2**53 - 1)
     energy: Literal["auto", "calma", "energia"] | None = None
     ambiences: list[Annotated[str, Field(max_length=50)]] | None = Field(None, max_length=12)
     rating: Literal["like", "dislike"] | None = None
     satisfaction: Score | None = None
     effort: Score | None = None
-    corrections: int | None = Field(default=None, ge=0, le=10000)
+    corrections: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    # Occurrence numbers belong to this session, never to a provider's catalogue.
+    surface: Literal["android", "web", "local"] | None = None
+    occurred_at: int | None = Field(default=None, ge=1, le=2**53 - 1)
+    previous: TrackNumber | None = None
+    # Account-scoped fingerprints let a decision survive playlist reordering.
+    # Never accept a public track URI or title here.
+    current_key: mobile_research.Fingerprint | None = None
+    track_key: mobile_research.Fingerprint | None = None
+    planned: list[TrackNumber] | None = Field(default=None, max_length=8)
+    manual: int | None = Field(default=None, ge=0, le=100000)
+    outcome: Literal["applied", "sent", "partial", "failed"] | None = None
+    algorithm: Literal["phone-v2"] | None = None
+    phase: Literal["intent", "result"] | None = None
+    attempt: Key | None = None
+    requested_direction: Literal["seguir", "calma", "energia"] | None = None
+    requested_energy: Literal["auto", "calma", "energia"] | None = None
+    requested_ambiences: list[Annotated[str, Field(max_length=50)]] | None = Field(None, max_length=12)
+    position_ms: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    volume: float | None = Field(default=None, ge=0, le=1)
+    repeat_mode: Literal["off", "all", "one"] | None = None
+
+    @model_validator(mode="after")
+    def validate_action(self):
+        if (self.phase is None) != (self.attempt is None):
+            raise ValueError("Fase e intento deben aparecer juntos.")
+        if self.phase == "intent" and self.outcome is not None:
+            raise ValueError("Una intención no es un resultado.")
+        if self.phase == "result" and self.outcome is None:
+            raise ValueError("Falta el resultado del intento.")
+        if self.revision == 0 and self.phase is None:
+            raise ValueError("Revisión inválida.")
+        if self.kind == "review":
+            if self.satisfaction is None or self.effort is None:
+                raise ValueError("Valoración de sesión incompleta.")
+            if self.corrections is not None and self.corrections > self.automatic:
+                raise ValueError("Más correcciones que selecciones automáticas.")
+        elif any(x is not None for x in (self.satisfaction, self.effort, self.corrections)):
+            raise ValueError("La valoración pertenece a una sesión.")
+        if self.planned and (
+            len(set(self.planned)) != len(self.planned) or self.current in self.planned
+        ):
+            raise ValueError("La ventana de la cola repite una posición.")
+        return self
 
 
 class Batch(BaseModel):
@@ -113,6 +171,9 @@ def mobile_router(database: Path) -> APIRouter:
                 id TEXT PRIMARY KEY, session TEXT NOT NULL, revision INTEGER NOT NULL,
                 payload TEXT NOT NULL, received_at TEXT DEFAULT CURRENT_TIMESTAMP
             )""")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS event_history ON mobile_events(session,revision)"
+            )
             for event in batch.events:
                 payload = event.model_dump_json(exclude_none=True)
                 result = db.execute(

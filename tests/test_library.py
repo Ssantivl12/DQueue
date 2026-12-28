@@ -29,12 +29,16 @@ def test_saved_tracks_use_explicit_scope_and_preserve_paged_order(tmp_path, monk
             )
         assert request.method == "GET" and request.url.path == "/v1/me/tracks"
         assert request.headers["Authorization"] == "Bearer test"
+        assert request.url.params["limit"] == "50"
         offset = request.url.params["offset"]
         offsets.append(offset)
         if offset == "0":
             return httpx.Response(
                 200,
-                json={"next": "next", "items": [{"track": track}, {"track": None}]},
+                json={
+                    "next": "https://api.spotify.com/v1/me/tracks?limit=50&offset=2",
+                    "items": [{"track": track}, {"track": None}],
+                },
             )
         return httpx.Response(
             200,
@@ -71,7 +75,7 @@ def test_saved_tracks_use_explicit_scope_and_preserve_paged_order(tmp_path, monk
     result = client.get("/api/spotify/saved")
     assert result.status_code == 200, result.text
     playlist = result.json()
-    assert offsets == ["0", "50"]
+    assert offsets == ["0", "2"]
     assert playlist["unavailable"] == 3
     assert [item["spotify_uri"][-1] for item in playlist["tracks"]] == ["1", "1", "2"]
     assert all(item["recording_id"] is None for item in playlist["tracks"])

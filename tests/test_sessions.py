@@ -57,6 +57,25 @@ def test_manual_queue_is_fixed_and_outside_addition_is_explicit(tmp_path):
     assert state["current_id"] == 3 and state["manual_queue"] == [4]
 
 
+def test_skips_replan_before_advancing_and_do_not_override_manual_picks(tmp_path):
+    client = TestClient(create_app(tmp_path / "state.sqlite3"))
+    tracks = [track(str(i), tags=["calming"], tempo=80) for i in range(7)]
+    tracks.append(track("Contrast", tags=["driving"], tempo=180))
+    state = action(client, start(client, tracks), "play", id=1)
+    state = action(client, state, "finish", id=1)
+    for n in range(1, 4):
+        previous = state["current_id"]
+        state = action(client, state, "skip", id=previous)
+        assert state["rejected_id"] == previous
+        assert state["consecutive_skips"] == n
+        assert (state["current_id"] == 8) == (n == 3)
+    state = action(client, state, "queue", id=7)
+    state = action(client, state, "skip", id=8)
+    assert state["current_id"] == 7
+    state = action(client, state, "finish", id=7)
+    assert state["rejected_id"] is None and state["consecutive_skips"] == 0
+
+
 def test_completion_is_stable_but_explicit_redirect_reanchors(tmp_path):
     client = TestClient(create_app(tmp_path / "state.sqlite3"))
     calm = [track(f"Calm {i}", tags=["calming"], tempo=70 + i) for i in range(10)]

@@ -36,6 +36,7 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final String HOME = "http://127.0.0.1:8000/";
     private WebView page;
+    private SpotifyPlayback spotify;
     private ConnectivityManager connectivity;
     private Boolean previousWifi;
     private final ConnectivityManager.NetworkCallback networkListener = new ConnectivityManager.NetworkCallback() {
@@ -61,6 +62,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         connectivity.unregisterNetworkCallback(networkListener);
+        spotify.close();
         LocalPlayback.detach(this,page);
         page.destroy();
         super.onDestroy();
@@ -84,6 +86,8 @@ public final class MainActivity extends Activity {
         page.getSettings().setUserAgentString(page.getSettings().getUserAgentString() + " DQueueAndroid/1");
         page.setWebViewClient(new AppContent());
         page.addJavascriptInterface(new AccountVault(), "DQueueVault");
+        spotify = new SpotifyPlayback(this, page);
+        page.addJavascriptInterface(spotify, "DQueueSpotify");
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> result,
                                                         FileChooserParams params) {
@@ -261,7 +265,7 @@ public final class MainActivity extends Activity {
             if (!request.isForMainFrame() && "https".equals(uri.getScheme()) &&
                     ("api.spotify.com".equals(uri.getEncodedAuthority()) ||
                     ("dqueue.salguerosantiago.dev".equals(uri.getEncodedAuthority()) && path != null &&
-                     (path.equals("/version.json") || path.matches("/api/mobile/(config|events|session|logout|research|changes|feelings)"))))) {
+                     (path.equals("/version.json") || path.matches("/api/mobile/(config|events|session|logout|research|changes|feelings|queue|library)"))))) {
                 return null;
             }
             return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
