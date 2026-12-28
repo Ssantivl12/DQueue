@@ -68,7 +68,7 @@ def check(browser, api, apk):
     replacements = []
     version = "C-v1"
     scanning = ""
-    available = 22
+    available = 23
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -92,7 +92,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.16.0" if available == 22 else "0.17.0"},
+                    json={"code": available, "version": "0.16.1" if available == 23 else "0.17.0"},
                     headers=cors,
                 )
             assert allowed.fullmatch(url.path), f"Android WebView blocks {url.path}"
@@ -423,12 +423,12 @@ def check(browser, api, apk):
     check_button(button("Buscar actualización"))
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 23
+    available = 24
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 22
+    available = 23
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -947,13 +947,18 @@ def check(browser, api, apk):
     expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
     assert len(playback) == 4
     button("Cerrar").click()
+    live = {"device": {"id": "phone"}, "progress_ms": 5000, "is_playing": True,
+            "item": {"uri": playback[-1][0], "type": "track", "duration_ms": 180000}}
     button("Siguiente en DQueue").click()
     expect(button("Similares")).to_be_enabled()
     assert len(playback) == 5
+    live["item"]["uri"] = playback[-1][0]
+    live["progress_ms"] = 175000
     button("Similares").click()
     button("No encajó · Cambiar").click()
     expect(button("Mi sesión")).to_be_enabled()
     assert len(playback) == 6
+    live = None
     button("Mi sesión").click()
     button("Satisfacción 2").click()
     button("Esfuerzo 4").click()
@@ -964,6 +969,9 @@ def check(browser, api, apk):
     expect(page.get_by_text("Valoración de la pasada guardada.", exact=True)).to_be_visible()
     assert any(e["kind"] == "skip" and e.get("rating") == "dislike" and
                e.get("previous") != e.get("current") for e in decisions)
+    samples = [(e.get("position_ms"), e.get("duration_ms")) for e in decisions
+               if e["kind"] == "skip" and e.get("phase") == "result"]
+    assert samples[-2:] == [(5000, 180000), (175000, 180000)], samples
     assert any(e["kind"] == "review" and e["satisfaction"] == 2 and e["effort"] == 4
                for e in decisions)
     page.reload()
@@ -1114,7 +1122,18 @@ def check(browser, api, apk):
     button("Similares").click()
     expect(page.get_by_text("Valencia 40 · Activación 80")).to_be_visible()
     button("Restablecer esta canción").click()
-    button("Borrar mis respuestas").click()
+    # The displayed count can still be zero until phoneStore's next flush.
+    # Confirm the last Android action before testing a single offline local edit.
+    with page.expect_response(
+        lambda r: r.url.endswith("/events") and r.request.method == "POST"
+        and any(e["surface"] == "android" and e["kind"] == "reset_feeling"
+                for e in r.request.post_data_json["events"])
+    ) as reset:
+        button("Borrar mis respuestas").click()
+    assert reset.value.status == 200
+    assert reset.value.json()["accepted"] == [
+        e["id"] for e in reset.value.request.post_data_json["events"]
+    ]
     expect(page.get_by_text("Mi interpretación", exact=False)).to_have_count(0)
     button("Cerrar").click()
     navigate("Archivos locales")

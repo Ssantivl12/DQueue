@@ -1,5 +1,19 @@
 import type {Session} from './App';
 
+export type SkipTiming={position_ms:number;duration_ms:number};
+
+// A position after seeking or resuming is not elapsed listening time.
+export function skipTiming(ms:number,duration:number):SkipTiming|undefined {
+  if (Number.isSafeInteger(ms) && Number.isSafeInteger(duration) &&
+      ms>=0 && duration>0 && ms<=duration) return {position_ms:ms,duration_ms:duration};
+}
+
+export function spotifyTiming(s:Session,live?:{uri:string;ms:number;duration:number},order?:number[]) {
+  if (!live || !s.current_id || s.tracks[s.current_id-1]?.spotify_uri!==live.uri) return;
+  if (order && order.filter(id=>s.tracks[id-1]?.spotify_uri===live.uri).length!==1) return;
+  return skipTiming(live.ms,live.duration);
+}
+
 export function selection(s:Session) {
   return s.current_id ? [s.current_id,...s.manual_queue,...s.upcoming].slice(0,40) : [];
 }

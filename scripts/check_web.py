@@ -459,6 +459,17 @@ def hosted(browser, tmp):
         button("Ver 1 entrada omitida").click()
         expect(page.get_by_text("Restricción de región")).to_be_visible()
         button("Cerrar").click()
+        page.evaluate("uri=>tabPlayer.emit(uri,false,175000)", f"spotify:track:{3:022d}")
+        with page.expect_response(
+            lambda r: r.url.endswith("/events") and r.request.method == "POST"
+            and any(e["kind"] == "skip" and e.get("phase") == "result"
+                    for e in r.request.post_data_json["events"])
+        ) as skipped:
+            button("Siguiente en DQueue").click()
+        assert skipped.value.status == 200
+        assert any(e["kind"] == "skip" and e.get("phase") == "result"
+                   and e.get("position_ms") == 175000 and e.get("duration_ms") == 180000
+                   for e in decisions)
         button("Viaje").click()
         expect(button("Reproducir Privada")).to_have_count(0)
         CALLS.clear()

@@ -82,6 +82,7 @@ class Event(BaseModel):
     requested_energy: Literal["auto", "calma", "energia"] | None = None
     requested_ambiences: list[Annotated[str, Field(max_length=50)]] | None = Field(None, max_length=12)
     position_ms: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    duration_ms: int | None = Field(default=None, gt=0, le=2**53 - 1)
     volume: float | None = Field(default=None, ge=0, le=1)
     repeat_mode: Literal["off", "all", "one"] | None = None
 
@@ -93,6 +94,13 @@ class Event(BaseModel):
             raise ValueError("Una intención no es un resultado.")
         if self.phase == "result" and self.outcome is None:
             raise ValueError("Falta el resultado del intento.")
+        if self.kind in {"skip", "remote_next"}:
+            if (self.position_ms is None) != (self.duration_ms is None):
+                raise ValueError("Posición y duración deben aparecer juntas.")
+            if self.position_ms is not None and self.position_ms > self.duration_ms:
+                raise ValueError("La posición supera la duración.")
+        elif self.duration_ms is not None or (self.position_ms is not None and self.kind != "seek"):
+            raise ValueError("Medición incompatible con la acción.")
         if self.revision == 0 and self.phase is None:
             raise ValueError("Revisión inválida.")
         if self.kind == "review":

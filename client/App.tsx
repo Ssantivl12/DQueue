@@ -15,7 +15,7 @@ import * as phone from './phoneStore';
 import {measureLibrary, watchLibrary, updateLibrary, openMusic, warmSaved, recentLists, recentChanges, type Omission, type Report} from './libraryCoverage';
 import {feelings,type Choice as FeelingChoice,type Dimensions,type Profile} from './emotion';
 import * as engine from './phoneQueue';
-import {align,selection as playbackOrder} from './phonePlayback';
+import {align,selection as playbackOrder,skipTiming,spotifyTiming,type SkipTiming} from './phonePlayback';
 import {SignIn,WebLibrary} from './webLibrary';
 import {webPlayer,type Clock} from './webPlayer';
 import {WebTransport,type Repeat} from './webTransport';
@@ -936,14 +936,19 @@ export default function App() {
       .catch(()=>setMessage('No se pudo guardar esta acción. Comprueba el almacenamiento.'));
   }
 
+  type ActionResult=(s:Session,o:phone.Outcome,skip?:{id:number;timing?:SkipTiming})=>void;
   async function attempted<T>(state:Session,kind:string,target:number|undefined,previous:number|null|undefined,
-    details:Omit<phone.AttemptDetails,'phase'|'attempt'>, operation:(result:(s:Session,o:phone.Outcome)=>void)=>Promise<T>, rating?:string) {
+    details:Omit<phone.AttemptDetails,'phase'|'attempt'>, operation:(result:ActionResult)=>Promise<T>, rating?:string) {
     const attempt=engine.uid();
     await record(state,kind,target,previous,'applied',rating,{...details,phase:'intent',attempt});
-    let resultState=state, outcome:phone.Outcome='applied';
+    let resultState=state, outcome:phone.Outcome='applied', timing:SkipTiming|undefined;
     try {
-      const value=await operation((s,o)=>{resultState=s;outcome=o;});
-      await record(resultState,kind,target,previous,outcome,rating,{...details,phase:'result',attempt});
+      const value=await operation((s,o,skip)=>{
+        resultState=s;outcome=o;
+        // Android may have advanced since the controls were rendered.
+        if (skip) {target=previous=skip.id;timing=skip.timing;}
+      });
+      await record(resultState,kind,target,previous,outcome,rating,{...details,...timing,phase:'result',attempt});
       return value;
     } catch (error) {
       await record(resultState,kind,target,previous,'failed',rating,{...details,phase:'result',attempt});
@@ -1007,13 +1012,16 @@ export default function App() {
     if (playNext) tab.current?.activate();
     await run(async () => {
       const remote=!!source.tracks[0]?.spotify_uri;
-      const execute=async (result:(s:Session,o:phone.Outcome)=>void)=>{
+      const execute=async (result:ActionResult)=>{
       if (remote) await link.current?.claim();
       const sent=submitted.current;
       const edit=kind==='direction' || kind==='queue';
-      const live=remote && inApk && sent?.session===source.id && (edit || kind==='skip')
+      const order=sent?.session===source.id ? sent.order : undefined;
+      const live=remote && inApk && order && (edit || kind==='skip')
         ? await mobile.playingNow().catch(()=>undefined) : undefined;
-      const aligned=live && sent ? align(source,sent.order,live.uri) : source;
+      const sample=remote && !inApk && kind==='skip' && webQueue.current?.id===source.id
+        ? await tab.current?.sample().catch(()=>undefined) : live;
+      const aligned=live && order ? align(source,order,live.uri) : source;
       if (aligned!==source && kind==='skip') {
         if (data.rating) {
           persist(aligned);
@@ -1022,6 +1030,11 @@ export default function App() {
         }
         data={...data,id:aligned.current_id};
       }
+      const skip=kind==='skip' && aligned.current_id ? {id:aligned.current_id,
+        timing:remote ? spotifyTiming(aligned,sample,order)
+          : loadedTrack.current===aligned.current_id && status.isLoaded
+            ? skipTiming(Math.round(status.currentTime*1000),Math.round(status.duration*1000)) : undefined
+      } : undefined;
       let next = engine.apply(aligned,kind,data);
       if (kind==='restart' && playNext) next=engine.apply(next,'play',{id:source.history[0]?.id ?? source.current_id});
       if (kind==='restart' && !playNext && webQueue.current?.id===source.id) {
@@ -1032,7 +1045,7 @@ export default function App() {
       const rating=data.rating==='dislike'?'dislike':undefined;
       if (remote && playNext && next.current_id) {
         const playback=await playSelection(next.tracks[next.current_id-1],next);
-        result(next,playback==='partial'?'partial':'sent');
+        result(next,playback==='partial'?'partial':'sent',skip);
       } else if (remote) {
         let outcome:phone.Outcome='applied';
         if (inApk && edit && next.current_id && playbackOrder(next).join()!==playbackOrder(aligned).join()) {
@@ -1044,9 +1057,9 @@ export default function App() {
             outcome='sent';
           } else setNotice('Cola actualizada en DQueue. Pulsa Siguiente en DQueue para usarla en Spotify.');
         }
-        result(next,outcome);
+        result(next,outcome,skip);
       }
-      else await phone.save(next,kind,target,undefined,undefined,source.current_id);
+      else await phone.save(next,kind,target,undefined,undefined,source.current_id,'applied',skip?.timing);
       if (webQueue.current?.id===next.id) webQueue.current=next;
       if (source.id===session?.id) persist(next);
       if (remote) link.current?.publish(next);
@@ -1231,8 +1244,12 @@ export default function App() {
       if (!session) return;
       await attempted(session,action==='pause'?action:'remote_'+action,current.id,current.id,{},async result=>{
         await link.current?.claim();
+        const sent=submitted.current;
+        const skip=action==='next' && sent?.session===session.id ? {id:current.id,
+          timing:spotifyTiming(session,await mobile.playingNow(750).catch(()=>undefined),sent.order)
+        } : undefined;
         await mobile.control(action,current.spotify_uri!);
-        result(session,'sent');
+        result(session,'sent',skip);
       });
       setNotice('Orden enviada a Spotify. La selección de DQueue se mantiene.');
     });
@@ -1684,7 +1701,7 @@ export default function App() {
         <Text style={s.hint}>DQueue sincroniza mientras está abierta. Spotify puede usar datos al reproducir.</Text>
         <Text style={s.trackTitle}>Eventos · {syncState}</Text>
         {pending>=0 && <Text style={s.secondary}>{pending===1?'1 evento pendiente':pending+' eventos pendientes'}</Text>}
-        <Details title="¿Qué se envía?" text="Tu cuenta guarda los mandos de reproducción y cola que usas en DQueue y sus resultados, horas, posiciones, huellas privadas de pistas, cobertura y valoraciones. El historial de acciones no incluye títulos ni audio. El catálogo común recibe huellas y campos faltantes. Solo con propuestas activadas recibe también el ISRC y la duración. La caché cifrada de listas se comparte por cuenta hasta 24 horas. Los archivos locales se quedan en el teléfono."/>
+        <Details title="¿Qué se envía?" text="Tu cuenta guarda los mandos de reproducción y cola que usas en DQueue y sus resultados, horas, posiciones, huellas privadas de pistas, cobertura y valoraciones. Al saltar una pista se guardan el punto del salto y la duración si el reproductor los indica. El historial de acciones no incluye títulos ni audio. El catálogo común recibe huellas y campos faltantes. Solo con propuestas activadas recibe también el ISRC y la duración. La caché cifrada de listas se comparte por cuenta hasta 24 horas. Los archivos locales se quedan en el teléfono."/>
         <Text style={s.secondary}>DQueue · v{mobile.version}</Text>
       </View>
     </>}

@@ -1,4 +1,5 @@
 import type {Session,Track,PassReview} from './App';
+import type {SkipTiming} from './phonePlayback';
 import {accumulate,personalize,type Choice,type Evidence,type Observation} from './emotion';
 import {create,uid,coverage,validatePatch,validContext,type Catalog,type Gap,fingerprints} from './phoneQueue';
 
@@ -463,17 +464,17 @@ export async function clearFiles() {
 export type Outcome='applied'|'sent'|'partial'|'failed';
 export type AttemptDetails={phase:'intent'|'result';attempt:string;requested_direction?:string;
   requested_energy?:string;requested_ambiences?:string[];
-  position_ms?:number;volume?:number;repeat_mode?:'off'|'all'|'one'};
+  position_ms?:number;duration_ms?:number;volume?:number;repeat_mode?:'off'|'all'|'one'};
 
 export async function save(s:Session, kind:string, target?:number, rating?:string, review?:PassReview,
-  previous?:number|null, outcome:Outcome='applied', details?:AttemptDetails) {
+  previous?:number|null, outcome:Outcome='applied', details?:AttemptDetails|SkipTiming) {
   const remote=!!s.tracks[0]?.spotify_uri;
   if (!mobile.identity()) {if (!remote) guestState=s;return;}
   const id = uid();
   const track = s.tracks[(target ?? 0)-1];
   const event = {id,session:s.id,pass_number:s.pass_number,revision:s.revision,kind,
     surface:remote ? mobile.inApk?'android':'web' : 'local',occurred_at:Date.now(),
-    outcome:details?.phase==='intent'?undefined:outcome,algorithm:'phone-v2',
+    outcome:details && 'phase' in details && details.phase==='intent'?undefined:outcome,algorithm:'phone-v2',
     previous,planned:[...s.manual_queue.slice(0,8),...s.upcoming].slice(0,8),manual:s.manual_queue.length,
     track:target, current:s.current_id,direction:s.direction,rating,
     current_key:remote && s.current_id ? s.tracks[s.current_id-1]?.privateKey : undefined,

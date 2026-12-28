@@ -38,6 +38,47 @@ def review_summary(db: sqlite3.Connection) -> dict:
     )
 
 
+def skip_summary(db: sqlite3.Connection) -> dict:
+    # Intent and result are separate records; only the result represents the action.
+    row = db.execute("""
+        WITH skips AS (
+            SELECT json_extract(payload,'$.position_ms') AS position,
+                   json_extract(payload,'$.duration_ms') AS duration
+            FROM mobile_events
+            WHERE json_extract(payload,'$.kind') IN ('skip','remote_next')
+              AND coalesce(json_extract(payload,'$.phase'),'') != 'intent'
+              AND (json_extract(payload,'$.outcome') IN ('applied','sent')
+                   OR (json_extract(payload,'$.phase') IS NULL
+                       AND json_extract(payload,'$.outcome') IS NULL))
+        ), samples AS (
+            SELECT *, CASE WHEN typeof(position)='integer' AND typeof(duration)='integer'
+                AND duration>0 AND position BETWEEN 0 AND duration THEN 1 ELSE 0 END AS measured
+            FROM skips
+        )
+        SELECT count(*), coalesce(sum(measured),0),
+               count(CASE WHEN measured AND position<=5000 THEN 1 END),
+               count(CASE WHEN measured AND duration-position<=5000 THEN 1 END),
+               round(avg(CASE WHEN measured THEN position / 1000.0 END),2),
+               round(min(CASE WHEN measured THEN position / 1000.0 END),2),
+               round(max(CASE WHEN measured THEN position / 1000.0 END),2),
+               round(avg(CASE WHEN measured THEN 100.0 * position / duration END),2)
+        FROM samples
+    """).fetchone()
+    total, measured, first, last, mean_seconds, min_seconds, max_seconds, mean_percent = row
+    return {
+        "successful": total,
+        "measured": measured,
+        "missing": total - measured,
+        "measured_percent": round(100 * measured / total, 2) if total else None,
+        "first_5s": first,
+        "last_5s": last,
+        "position_seconds_mean": mean_seconds,
+        "position_seconds_min": min_seconds,
+        "position_seconds_max": max_seconds,
+        "position_percent_mean": mean_percent,
+    }
+
+
 def inspect_database(path: Path) -> dict:
     if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
         raise ValueError("Invalid database path")
@@ -88,6 +129,7 @@ def inspect_database(path: Path) -> dict:
                     result[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             if "mobile_events" in tables:
                 result["reviews"] = review_summary(db)
+                result["skips"] = skip_summary(db)
                 result["event_sources"] = dict(
                     db.execute("""
                     SELECT CASE json_extract(payload,'$.surface')

@@ -1,5 +1,31 @@
 # Receptor móvil y distribución
 
+## Actualización a 0.16.1
+
+Desplegar el receptor antes de publicar la web y Android (código 23).
+La base privada conserva el esquema de `mobile_events` y el índice
+`event_history(session, revision)`. En cuentas nuevas se crean al recibir
+el primer lote. La existencia de la tabla vacía no acredita sincronización.
+Verificar también el recuento y la última recepción tras usar el cliente.
+
+Las acciones `skip` y `remote_next` admiten `position_ms` y `duration_ms`
+juntas dentro de `payload`. La web consulta el SDK, Android usa el estado
+de Spotify con permiso de lectura y para archivos locales se usa el reloj
+del reproductor. Si la posición no corresponde a la pista o falta, se
+omiten ambos campos. Cero es una posición válida. En `seek`, en cambio,
+`position_ms` es el destino elegido al mover el control de reproducción.
+
+El apartado `skips` de `scripts/audit_mobile.py` resume órdenes aplicadas
+o enviadas y acciones antiguas sin fase ni resultado. Excluye intenciones,
+fallos y resultados parciales. Para cada salto medido, el porcentaje es
+100 × posición / duración. Se informa la media de esos porcentajes,
+cuántos saltos quedan sin medir y dos recuentos independientes, hasta
+cinco segundos desde el inicio y hasta cinco segundos antes del final.
+En pistas de diez segundos o menos los intervalos pueden solaparse.
+Tras adelantar o reanudar, la posición puede diferir del tiempo escuchado.
+Estas medidas no modifican el algoritmo ni sustituyen las valoraciones
+de satisfacción y esfuerzo.
+
 ## Actualización a 0.16.0
 
 Actualizar el receptor antes de la web y Android (código 22). Los clientes

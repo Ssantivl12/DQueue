@@ -201,6 +201,15 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       await player.setVolume(level);
       volume=level;
     },
+    async sample() {
+      const target=player, uri=expected;
+      if (!target || !uri || !confirmed) return;
+      // A stalled SDK must not hold up the next track.
+      const state=await Promise.race([target.getCurrentState(),
+        new Promise<null>(resolve=>setTimeout(()=>resolve(null),250))]);
+      if (target===player && uri===expected && state?.track_window.current_track?.uri===uri)
+        return {uri,ms:state.position,duration:state.duration};
+    },
     async toggle(uri:string) {
       const target=player;
       const state=target && expected===uri && await target.getCurrentState();

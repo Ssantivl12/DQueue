@@ -1,5 +1,12 @@
 # DQueue para Android
 
+Desde 0.16.1, cuando saltas una canción en DQueue, el historial privado
+puede guardar la posición de reproducción y la duración. Si Spotify no
+confirma qué pista estaba sonando o falta la posición, el salto se guarda
+sin tiempo. Una pausa, una reanudación o un avance manual pueden hacer
+que el punto del salto difiera del tiempo que escuchaste. Saltar al final
+de una canción no se convierte en una valoración personal.
+
 Desde 0.16.0 la cola se recalcula al saltar. En **Similares** puedes indicar
 **No encajó · Cambiar** para pedir una alternativa de inmediato. Se conservan
 las elecciones manuales. **Mi sesión** permite valorar satisfacción, esfuerzo
@@ -23,7 +30,7 @@ propuesta modifica por sí sola la cola ni las medidas musicales.
 del dispositivo pueden quedar registrados. La sincronización habitual de
 huellas continúa.
 
-[DQueue 0.16.0](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
+[DQueue 0.16.1](https://dqueue.salguerosantiago.dev/) funciona en Android 8 o posterior con
 WebView actualizado. Puedes instalarla sobre la versión anterior. La interfaz,
 el motor de cola y un índice musical compacto van dentro de la APK.
 

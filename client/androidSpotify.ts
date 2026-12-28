@@ -29,7 +29,7 @@ if (inApk || hosted) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.16.0';
+export const version = '0.16.1';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -81,7 +81,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>22 ? info.version : version;
+    return info.code>23 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -603,10 +603,10 @@ export async function play(uris:string[],resume=false):Promise<'device'|'phone'|
 
 // Read on an explicit edit only. Do not poll, store the player's state, or
 // start a paused or unrelated device just to replace its pending selection.
-export async function playingNow() {
+export async function playingNow(timeoutMs=3500) {
   if (!inApk || !canSync() || !(await session()).canReadPlayer) return;
   const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),3500);
+  const timeout=setTimeout(()=>controller.abort(),timeoutMs);
   try {
     const state=await spotify('me/player','GET',undefined,controller.signal);
     if (state?.item?.type!=='track' || typeof state.item.uri!=='string') return;

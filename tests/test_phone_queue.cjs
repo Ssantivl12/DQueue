@@ -4,9 +4,22 @@ const ts = require('../client/node_modules/typescript');
 const fs = require('node:fs');
 require.extensions['.ts'] = (module, file) => module._compile(ts.transpile(fs.readFileSync(file, 'utf8'), {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022}), file);
 const {apply} = require('../client/phoneQueue.ts');
-const {align,selection} = require('../client/phonePlayback.ts');
+const {align,selection,skipTiming,spotifyTiming} = require('../client/phonePlayback.ts');
 const track = (id, tag) => ({id,title:`Track ${id}`,artist:`Artist ${id}`,spotify_uri:`spotify:track:${id}`,tags:tag ? [`mood_${tag}`] : [],tempo:null,loudness:null,ab_loudness:null,onset_rate:null});
 const session = tracks => ({id:'test',title:'test',revision:0,pass_number:1,current_id:null,tracks,manual_queue:[],upcoming:[],direction:'seguir',history:[]});
+test('skip samples require a known position and an unambiguous current track', () => {
+  const s={...session([track(1),track(2)]),current_id:1,upcoming:[2]};
+  const live={uri:s.tracks[1].spotify_uri,ms:5000,duration:180000};
+  assert.equal(spotifyTiming(s,live),undefined);
+  const aligned=align(s,[1,2],live.uri);
+  assert.deepEqual(spotifyTiming(aligned,live,[1,2]),{position_ms:5000,duration_ms:180000});
+  assert.equal(spotifyTiming(aligned,live,[1,2,2]),undefined);
+  assert.equal(spotifyTiming(aligned,undefined),undefined);
+  assert.deepEqual(skipTiming(0,180000),{position_ms:0,duration_ms:180000});
+  assert.deepEqual(skipTiming(175000,180000),{position_ms:175000,duration_ms:180000});
+  for(const ms of [-1,null,undefined,Infinity,NaN,180001]) assert.equal(skipTiming(ms,180000),undefined);
+  assert.equal(skipTiming(0,0),undefined);
+});
 test('private genre aids sparse tracks but cannot create mood, energy, or a personal vote', () => {
   const {refreshTracks,validContext,energy,coverage,neighbors}=require('../client/phoneQueue.ts');
   const tracks=[track(1),track(2),track(3),track(4)];
