@@ -4,6 +4,40 @@ import {syncSaved} from './libraryCoverage';
 import {fingerprints,uid} from './phoneQueue';
 
 export type QueueKey={source:string;order:string};
+export type BrowserSelection=QueueKey & {track:number;manual:number[]};
+
+// Match positions only within the same account, playlist and exact track order.
+// A fragment stays out of HTTP requests and survives a first web login via sessionStorage.
+export function browserSelection(s:Session,track:number) {
+  if (!s.queueKey || !s.tracks[track-1]?.spotify_uri)
+    throw new Error('Vuelve a abrir la playlist para reproducir esta pista.');
+  const manual=s.manual_queue.filter(id=>id!==track).slice(0,100);
+  return [s.queueKey.source,s.queueKey.order,track,...manual].join('.');
+}
+
+export function readSelection():BrowserSelection|undefined {
+  const key='dqueue-browser-selection';
+  if (location.hash.startsWith('#dq=')) {
+    const value=location.hash.slice(4);
+    history.replaceState(null,'',location.pathname+location.search);
+    sessionStorage.removeItem(key);
+    if (/^[0-9a-f]{64}\.[0-9a-f]{64}(\.[1-9]\d{0,5}){1,101}$/.test(value))
+      sessionStorage.setItem(key,Date.now()+'.'+value);
+  }
+  const raw=sessionStorage.getItem(key);
+  if (!raw) return;
+  const [time,source,order,...positions]=raw.split('.');
+  const [track,...manual]=positions.map(Number);
+  if (Date.now()-Number(time)>600000 || new Set(positions).size!==positions.length) {
+    sessionStorage.removeItem(key);
+    return;
+  }
+  return {source,order,track,manual};
+}
+
+export function clearSelection() {
+  sessionStorage.removeItem('dqueue-browser-selection');
+}
 export type Snapshot=QueueKey & Pick<Session,'id'|'revision'|'pass_number'|'current_id'|'direction'|
   'manual_queue'|'upcoming'|'anchor'|'skips'|'rejected'|'automatic'|'shuffle'> &
   {past:number[];size:number;skipped?:number[];redirected?:number[];finished?:number[]};

@@ -3,6 +3,9 @@ package dev.dqueue.app;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.Context;
+import android.content.MutableContextWrapper;
+import android.view.ViewGroup;
 import android.net.Uri;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -36,7 +39,24 @@ import java.util.ArrayList;
 public final class MainActivity extends Activity {
     private static final String HOME = "http://127.0.0.1:8000/";
     private WebView page;
-    private SpotifyPlayback spotify;
+    private PlaybackPage playback;
+    // The foreground service may retain this page, never its former Activity.
+    static final class PlaybackPage {
+        final MutableContextWrapper context;
+        final WebView view;
+        final AccountVault vault;
+        MainActivity screen;
+
+        PlaybackPage(MainActivity activity) {
+            context = new MutableContextWrapper(activity);
+            view = new WebView(context);
+            vault = new AccountVault(this);
+        }
+
+        void destroy() {
+            view.destroy();
+        }
+    }
     private ConnectivityManager connectivity;
     private Boolean previousWifi;
     private final ConnectivityManager.NetworkCallback networkListener = new ConnectivityManager.NetworkCallback() {
@@ -46,14 +66,14 @@ public final class MainActivity extends Activity {
     private void networkChanged() {
         runOnUiThread(() -> {
             if (isDestroyed()) return;
-            boolean wifi = onWifi();
+            boolean wifi = onWifi(connectivity);
             if (previousWifi != null && previousWifi == wifi) return;
             previousWifi = wifi;
             page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-network'))", null);
         });
     }
 
-    private boolean onWifi() {
+    private static boolean onWifi(ConnectivityManager connectivity) {
         NetworkCapabilities caps = connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
         return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
@@ -62,21 +82,42 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         connectivity.unregisterNetworkCallback(networkListener);
-        spotify.close();
-        LocalPlayback.detach(this,page);
-        page.destroy();
+        if (chooser != null) chooser.onReceiveValue(null);
+        page.setWebChromeClient(null);
+        if (page.getParent() instanceof ViewGroup) ((ViewGroup)page.getParent()).removeView(page);
+        playback.screen = null;
+        playback.context.setBaseContext(getApplicationContext());
+        if (!LocalPlayback.retain(playback)) {
+            LocalPlayback.detach(this,page);
+            playback.destroy();
+        }
         super.onDestroy();
     }
-    private final java.util.concurrent.atomic.AtomicReference<String> pendingLogin =
-        new java.util.concurrent.atomic.AtomicReference<>("");
     private ValueCallback<Uri[]> chooser;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        page = new WebView(this);
+        playback = LocalPlayback.takePage();
+        boolean fresh = playback == null;
+        if (fresh) playback = new PlaybackPage(this);
+        playback.screen = this;
+        playback.context.setBaseContext(this);
+        page = playback.view;
         connectivity = getSystemService(ConnectivityManager.class);
         connectivity.registerDefaultNetworkCallback(networkListener);
+        if (fresh) configure();
+        attach();
+        if (fresh) {
+            receiveLogin(getIntent());
+            page.loadUrl(HOME);
+        } else {
+            onNewIntent(getIntent());
+            page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-network'))",null);
+        }
+    }
+
+    private void configure() {
         page.setBackgroundColor(0xff12121b);
         page.getSettings().setAllowFileAccess(false);
         page.getSettings().setAllowContentAccess(false);
@@ -84,10 +125,11 @@ public final class MainActivity extends Activity {
         page.getSettings().setMediaPlaybackRequiresUserGesture(false);
         page.getSettings().setJavaScriptEnabled(true);
         page.getSettings().setUserAgentString(page.getSettings().getUserAgentString() + " DQueueAndroid/1");
-        page.setWebViewClient(new AppContent());
-        page.addJavascriptInterface(new AccountVault(), "DQueueVault");
-        spotify = new SpotifyPlayback(this, page);
-        page.addJavascriptInterface(spotify, "DQueueSpotify");
+        page.setWebViewClient(new AppContent(playback));
+        page.addJavascriptInterface(playback.vault, "DQueueVault");
+    }
+
+    private void attach() {
         page.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> result,
                                                         FileChooserParams params) {
@@ -123,8 +165,6 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         }
-        receiveLogin(getIntent());
-        page.loadUrl(HOME);
     }
 
     @Override public void onBackPressed() { navigateBack(); }
@@ -163,20 +203,30 @@ public final class MainActivity extends Activity {
                 || !"callback".equals(uri.getEncodedAuthority())
                 || !("".equals(uri.getPath()) || "/".equals(uri.getPath()))
                 || uri.getEncodedQuery() == null || uri.getEncodedQuery().length() > 16384) return;
-        pendingLogin.set(uri.getEncodedQuery());
+        playback.vault.pendingLogin.set(uri.getEncodedQuery());
         intent.setData(null);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         receiveLogin(intent);
-        if (!pendingLogin.get().isEmpty())
+        if (!playback.vault.pendingLogin.get().isEmpty())
             page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-login'))", null);
     }
 
-    public final class AccountVault {
+    public static final class AccountVault {
+        private final PlaybackPage playback;
+        private final Context app;
+        private final java.util.concurrent.atomic.AtomicReference<String> pendingLogin =
+            new java.util.concurrent.atomic.AtomicReference<>("");
+        private final SharedPreferences prefs;
+        AccountVault(PlaybackPage playback) {
+            this.playback = playback;
+            app = playback.context.getApplicationContext();
+            prefs = app.getSharedPreferences("account", MODE_PRIVATE);
+        }
         private static final String ALIAS = "dqueue-active";
-        private final SharedPreferences prefs = getSharedPreferences("account", MODE_PRIVATE);
+
 
         private SecretKey key() throws Exception {
             KeyStore store = KeyStore.getInstance("AndroidKeyStore");
@@ -191,20 +241,25 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void diagnostics(boolean visible) {
-            runOnUiThread(() -> {
-                if (isDestroyed()) return;
-                if (visible) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            playback.view.post(() -> {
+                MainActivity screen = playback.screen;
+                if (screen == null || screen.isDestroyed()) return;
+                if (visible) screen.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                else screen.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             });
         }
 
         @JavascriptInterface public String takeLogin() { return pendingLogin.getAndSet(""); }
-        @JavascriptInterface public void playback(String title, boolean playing, long position, long duration) {
-            runOnUiThread(() -> {
-                if (!isDestroyed()) LocalPlayback.update(MainActivity.this,page,title,playing,position,duration);
+        @JavascriptInterface public void playback(String title, boolean playing, long position, long duration,
+                                                   String artist, boolean hasNext) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (playback.screen != null || LocalPlayback.owns(playback))
+                    LocalPlayback.update(app,playback.view,title,playing,position,duration,artist,hasNext);
             });
         }
-        @JavascriptInterface public boolean wifi() { return onWifi(); }
+        @JavascriptInterface public boolean wifi() {
+            return onWifi(app.getSystemService(ConnectivityManager.class));
+        }
 
         @JavascriptInterface public synchronized String read() {
             try {
@@ -230,17 +285,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final class AppContent extends WebViewClient {
+    private static final class AppContent extends WebViewClient {
+        private final PlaybackPage playback;
+        AppContent(PlaybackPage playback) { this.playback = playback; }
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
             String host = uri.getHost();
             if (request.isForMainFrame() && "https".equals(uri.getScheme())
                     && ("accounts.spotify.com".equals(host) || "developer.spotify.com".equals(host)
-                        || "open.spotify.com".equals(host) || "https://dqueue.salguerosantiago.dev/".equals(uri.toString()))) {
+                        || "open.spotify.com".equals(host) || "https://dqueue.salguerosantiago.dev/".equals(uri.toString())
+                        || "https://dqueue.salguerosantiago.dev/web/".equals(uri.buildUpon().fragment(null).build().toString()))) {
                 try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                    if (playback.screen != null) playback.screen.startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
                 } catch (ActivityNotFoundException ex) {
-                    Toast.makeText(MainActivity.this, "Instala un navegador para abrir Spotify.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(playback.context, "Instala un navegador para abrir Spotify.", Toast.LENGTH_LONG).show();
                 }
             }
             return true;
@@ -259,7 +317,7 @@ public final class MainActivity extends Activity {
                         "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                         + "img-src 'self' data:; font-src 'self' data:; media-src blob:; frame-src 'none'; "
                         + "base-uri 'none'; form-action 'none'; connect-src 'self' blob: https://api.spotify.com https://dqueue.salguerosantiago.dev"),
-                        getAssets().open(file));
+                        playback.context.getAssets().open(file));
                 } catch (IOException ignored) {}
             }
             if (!request.isForMainFrame() && "https".equals(uri.getScheme()) &&

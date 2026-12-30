@@ -16,7 +16,7 @@ function stamp(ms:number) {
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
 
-function Timeline({clock,duration,busy,blocked,seek}:Props) {
+export function Timeline({clock,duration,busy,blocked,seek}:Pick<Props,'clock'|'duration'|'busy'|'blocked'|'seek'>) {
   const [now,tick]=useState(()=>performance.now());
   const [drag,setDrag]=useState<number>();
   useEffect(()=>{

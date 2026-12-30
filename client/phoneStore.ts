@@ -1,7 +1,7 @@
 import type {Session,Track,PassReview} from './App';
 import type {SkipTiming} from './phonePlayback';
 import {accumulate,personalize,type Choice,type Evidence,type Observation} from './emotion';
-import {create,uid,coverage,validatePatch,validContext,type Catalog,type Gap,fingerprints} from './phoneQueue';
+import {create,uid,coverage,validatePatch,validContext,type Catalog,type Gap,fingerprints,normalizeISRC} from './phoneQueue';
 
 import * as mobile from './androidSpotify';
 
@@ -498,22 +498,44 @@ export async function clearFiles() {
 
 export type Outcome='applied'|'sent'|'partial'|'failed';
 export type AttemptDetails={phase:'intent'|'result';attempt:string;requested_direction?:string;
+  end_signal?:'player'|'transition';
   requested_energy?:string;requested_ambiences?:string[];
   position_ms?:number;duration_ms?:number;volume?:number;repeat_mode?:'off'|'all'|'one'};
 
 export async function save(s:Session, kind:string, target?:number, rating?:string, review?:PassReview,
   previous?:number|null, outcome:Outcome='applied', details?:AttemptDetails|SkipTiming) {
   const remote=!!s.tracks[0]?.spotify_uri;
-  if (!mobile.identity()) {if (!remote) guestState=s;return;}
+  const owner=mobile.identity()?.owner;
+  if (!owner) {if (!remote) guestState=s;return;}
   const id = uid();
+  const occurred_at=Date.now();
   const track = s.tracks[(target ?? 0)-1];
+  const planned=[...s.manual_queue.slice(0,8),...s.upcoming].slice(0,8);
+  const extended=mobile.listeningDetails();
+  if (kind==='started' && !extended) return;
+  // During progressive loading the song can start before catalogue enrichment.
+  // Match the exact recording and account namespaces used by phoneQueue.create.
+  async function privateKey(item?:Track) {
+    if (item?.privateKey || !item?.spotify_uri) return item?.privateKey;
+    const ref=normalizeISRC(item.recording_id) ?? item.spotify_uri.slice(14);
+    const recording=(await fingerprints([ref])).get(ref)!;
+    return (await fingerprints([recording],undefined,owner)).get(recording);
+  }
+  const [track_key,current_key,...suggested]=await Promise.all([
+    privateKey(track),privateKey(s.tracks[(s.current_id ?? 0)-1]),
+    ...(extended ? planned.map(i=>privateKey(s.tracks[i-1])) : []),
+  ]);
+  if (mobile.identity()?.owner!==owner) throw new Error('La cuenta cambió durante la escucha.');
+  const duration=Math.round((track?.seconds ?? 0)*1000);
   const event = {id,session:s.id,pass_number:s.pass_number,revision:s.revision,kind,
-    surface:remote ? mobile.inApk?'android':'web' : 'local',occurred_at:Date.now(),
+    surface:remote ? mobile.inApk?'android':'web' : 'local',occurred_at,
     outcome:details && 'phase' in details && details.phase==='intent'?undefined:outcome,algorithm:'phone-v2',
-    previous,planned:[...s.manual_queue.slice(0,8),...s.upcoming].slice(0,8),manual:s.manual_queue.length,
+    previous,planned,manual:s.manual_queue.length,
     track:target, current:s.current_id,direction:s.direction,rating,
-    current_key:remote && s.current_id ? s.tracks[s.current_id-1]?.privateKey : undefined,
-    track_key:remote ? track?.privateKey : undefined,
+    current_key,track_key,
+    ...(extended && {source_key:s.queueKey?.source,
+      planned_keys:suggested.length && suggested.every(Boolean) ? suggested : undefined,
+      track_ms:Number.isSafeInteger(duration) && duration>0 ? duration : undefined}),
     energy:kind === 'label' ? track.label ?? 'auto' : undefined,
     ambiences:kind === 'ambience' ? track.ambiences : undefined,
     satisfaction:review?.satisfaction,effort:review?.effort,corrections:review?.corrections,
@@ -527,8 +549,14 @@ export async function save(s:Session, kind:string, target?:number, rating?:strin
 
 export function summary(s:Session) {
   const count = (action:string) => s.history.filter(h=>h.action===action).length;
+  let streak=0, longestStreak=0;
+  for (const entry of s.history) {
+    streak=entry.action==='finished' ? streak+1 : 0;
+    longestStreak=Math.max(longestStreak,streak);
+  }
   return {coverage:coverage(s),reviews:s.reviews ?? [],current:{pass_number:s.pass_number,
     selections:s.history.length+Number(!!s.current_id),automatic:s.automatic ?? 0,
+    completed:count('finished'),streak,longestStreak,
     skipped:count('skipped'),redirected:count('redirected')}};
 }
 

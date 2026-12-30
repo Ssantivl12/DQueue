@@ -59,6 +59,12 @@ globalThis.fetch = async (input, options = {}) => {
   if (url.pathname === '/v1/me/tracks') return Response.json(
     {error: {reason: 'QUOTA_EXCEEDED'}}, {status: 429, headers: {'Retry-After': '60'}}
   );
+  if (url.pathname === '/v1/me/player/queue') {
+    assert.equal(options.method,'POST');
+    assert.equal(url.searchParams.get('device_id'),'device/2');
+    assert.equal(url.searchParams.get('uri'),'spotify:track:'+'D'.repeat(22));
+    return new Response(null, {status:204});
+  }
   if (url.pathname === '/v1/me/player/play') {
     selections.push({device:url.searchParams.get('device_id'), body:JSON.parse(options.body)});
     return new Response(null, {status: 204});
@@ -95,17 +101,9 @@ assert.equal(calls.filter(([, path]) => path === '/v1/me/tracks').length, 1,
 await spotify.playInBrowser('spotify:track:' + 'C'.repeat(22), 'device');
 assert.equal(calls.filter(([, path]) => path === '/v1/me/player/play').length, 1,
   'an endpoint quota must not block player commands');
-const uris=['C','D'].map(letter=>'spotify:track:'+letter.repeat(22));
-const live={playing:true, device:'device/2', uri:uris[0], ms:9000, duration:20000, at:performance.now()};
-for (const patch of [{playing:false},{device:''},{uri:uris[1]},{ms:17000},{ms:null},{at:live.at-4000}]) {
-  assert.equal(await spotify.replaceUpcoming(uris,{...live,...patch}),false);
-}
-assert.equal(selections.length,1,'an unsafe edit must not start playback');
-assert.equal(await spotify.replaceUpcoming(uris,live),true);
-assert.equal(selections.length,2);
-assert.equal(selections[1].device,live.device);
-assert.deepEqual(selections[1].body.uris,uris);
-assert.ok(selections[1].body.position_ms>=live.ms && selections[1].body.position_ms<=live.ms+3000);
+assert.deepEqual(selections,[{device:'device',body:{uris:['spotify:track:'+'C'.repeat(22)]}}]);
+await spotify.enqueueInBrowser('spotify:track:'+'D'.repeat(22),'device/2');
+assert.equal(calls.filter(([, path])=>path==='/v1/me/player/queue').length,1);
 globalThis.fetch = async () => new Response(null, {status:503});
 await assert.rejects(spotify.disconnect(), /No se pudo cerrar/);
 assert.equal(spotify.identity().owner,owner);

@@ -168,6 +168,7 @@ def attach(router: APIRouter, database: Path, client: str, pepper: bytes):
             "name": profile.get("display_name") or "Spotify",
             "access_token": access,
             "can_read_player": "user-read-playback-state" in str(tokens.get("scope", "")).split(),
+            "listening_details": True,
             **({} if web else {"refresh_token": refresh}),
             "expires_in": ttl,
             "sync_token": token,

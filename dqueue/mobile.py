@@ -28,6 +28,7 @@ class Event(BaseModel):
     revision: int = Field(ge=0, le=2**53 - 1)
     kind: Literal[
         "play",
+        "started",
         "skip",
         "finish",
         "queue",
@@ -72,6 +73,10 @@ class Event(BaseModel):
     # Never accept a public track URI or title here.
     current_key: mobile_research.Fingerprint | None = None
     track_key: mobile_research.Fingerprint | None = None
+    source_key: mobile_research.Fingerprint | None = None
+    planned_keys: list[mobile_research.Fingerprint] | None = Field(default=None, max_length=8)
+    track_ms: int | None = Field(default=None, gt=0, le=2**53 - 1)
+    end_signal: Literal["player", "transition"] | None = None
     planned: list[TrackNumber] | None = Field(default=None, max_length=8)
     manual: int | None = Field(default=None, ge=0, le=100000)
     outcome: Literal["applied", "sent", "partial", "failed"] | None = None
@@ -88,6 +93,15 @@ class Event(BaseModel):
 
     @model_validator(mode="after")
     def validate_action(self):
+        if self.planned_keys is not None and len(self.planned_keys) != len(self.planned or []):
+            raise ValueError("Cada huella debe corresponder a una posición.")
+        if self.end_signal is not None and self.kind != "finish":
+            raise ValueError("La señal de final pertenece a una pista terminada.")
+        if self.kind == "started" and (
+            self.phase is not None or self.outcome != "applied"
+            or self.track is None or self.current != self.track
+        ):
+            raise ValueError("El inicio observado debe identificar la pista en reproducción.")
         if (self.phase is None) != (self.attempt is None):
             raise ValueError("Fase e intento deben aparecer juntos.")
         if self.phase == "intent" and self.outcome is not None:

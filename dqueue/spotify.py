@@ -45,6 +45,7 @@ class PlayRequest(BaseModel):
 
 class PlayerCommand(BaseModel):
     action: Literal["pause", "resume", "next", "previous", "queue"]
+    device_id: str | None = Field(default=None, min_length=1, max_length=256)
     uri: str | None = Field(default=None, pattern=r"^spotify:track:[A-Za-z0-9]{22}$")
 
 
@@ -371,7 +372,7 @@ def spotify_router(
             raise HTTPException(422, "Solo añadir a la cola requiere una pista.")
         endpoint = "play" if command.action == "resume" else command.action
         method = "PUT" if endpoint in {"play", "pause"} else "POST"
-        params = {"uri": command.uri} if command.uri else None
+        params = command.model_dump(exclude_none=True, exclude={"action"})
         with httpx.Client(headers={"Authorization": f"Bearer {access}"}, timeout=12) as client:
             _check(client.request(method, f"{API_ROOT}/me/player/{endpoint}", params=params))
         return {"sent": True}

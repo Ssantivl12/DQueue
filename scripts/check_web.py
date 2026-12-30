@@ -56,6 +56,10 @@ window.Spotify = {Player: class {
     }
     async pause() {this.emit(this.state.track_window.current_track.uri,true,this.state.position);}
     async resume() {this.emit(this.state.track_window.current_track.uri,false,this.state.position);}
+    async nextTrack() {
+        this.skippedTo=this.state.track_window.next_tracks[0].uri;
+        this.emit(this.skippedTo,false,0);
+    }
     finish(rewind) {
         const uri=this.state.track_window.current_track.uri;
         this.emit(uri,true,rewind ? 0 : 180000,rewind ? [{uri}] : []);
@@ -79,6 +83,10 @@ def respond(request):
     path = request.url.path
     if path.startswith("/v1/me/player/"):
         assert request.url.params["device_id"] == "browser-device"
+        if path == "/v1/me/player/queue":
+            assert request.method == "POST"
+            CALLS.append(("queue", request.url.params["uri"]))
+            return httpx.Response(204)
         assert request.method == "PUT" and path == "/v1/me/player/play"
         CALLS.append((path.split("/")[-1], json.loads(request.content or "{}")))
         return httpx.Response(204)
@@ -219,6 +227,12 @@ def check(browser, base: str, width: int) -> None:
     page.evaluate("tabPlayer.finish(false)")
     expect(page.get_by_text("Playlist recorrida")).to_be_visible()
     assert len(CALLS) == 3
+    button("Valorar esta escucha").click()
+    completed = 3 if width == 1280 else 2
+    expect(page.get_by_text(f"{completed} completadas", exact=False)).to_contain_text(
+        f"Mejor racha {completed}"
+    )
+    button("Cerrar").click()
     button("Biblioteca").click()
     button("Mis me gusta").click()
     expect(page.get_by_role("heading", name="Tus canciones guardadas")).to_be_visible()
@@ -238,14 +252,34 @@ def check(browser, base: str, width: int) -> None:
     page.evaluate("uri=>tabPlayer.emit(uri)", uri(1))
     button("Desactivar repetición").click()
     button("Añadir Tercera a la cola").click()
-    # Even if Spotify advances to its own track, DQueue sends only its own next URI.
+    # An unrelated change far from the end is not proof of a completion.
+    page.evaluate("uri=>tabPlayer.emit(uri)", uri(9))
+    expect(button("Reanudar Spotify")).to_be_enabled()
+    assert len(CALLS) == 5
     with page.expect_response(base + "/api/spotify/play"):
-        page.evaluate("uri=>tabPlayer.emit(uri)", uri(9))
-    assert CALLS[-1] == ("play", {"uris": [uri(3)]})
+        button("Reanudar Spotify").click()
+    with page.expect_response(base + "/api/spotify/control"):
+        page.evaluate("uri=>tabPlayer.emit(uri,false,179500)", uri(1))
+    assert CALLS[-1] == ("queue", uri(3))
+    # A transition already performed by this player must not restart the song.
+    page.evaluate("uri=>tabPlayer.emit(uri,false,150)", uri(3))
+    expect(button("Reproducir Inicio")).to_contain_text("Ya pasó")
+    assert CALLS[-2:] == [("play", {"uris": [uri(1)]}), ("queue", uri(3))]
     expect(button("Anterior en DQueue")).to_be_enabled()
     with page.expect_response(base + "/api/spotify/play"):
         button("Anterior en DQueue").click()
     assert CALLS[-1] == ("play", {"uris": [uri(1)]})
+    page.evaluate("uri=>tabPlayer.emit(uri)", uri(1))
+    with page.expect_response(base + "/api/spotify/control"):
+        page.evaluate("uri=>tabPlayer.emit(uri,false,176000)", uri(1))
+    assert CALLS[-1] == ("queue", uri(3))
+    page.evaluate("uri=>tabPlayer.state.track_window.next_tracks=[{uri}]", uri(3))
+    button("Siguiente en DQueue").click()
+    expect(button("Reproducir Tercera")).to_have_attribute("aria-current", "true")
+    assert page.evaluate("tabPlayer.skippedTo") == uri(3)
+    assert CALLS[-1] == ("queue", uri(3))
+    with page.expect_response(base + "/api/spotify/play"):
+        button("Anterior en DQueue").click()
     page.evaluate("uri=>tabPlayer.emit(uri)", uri(1))
     button("Repetir lista").click()
     for n in (3, 2, 1):
@@ -519,7 +553,9 @@ def hosted(browser, tmp):
         button("Ver 1 entrada omitida").click()
         expect(page.get_by_text("Restricción de región")).to_be_visible()
         button("Cerrar").click()
-        page.evaluate("uri=>tabPlayer.emit(uri,false,175000)", f"spotify:track:{3:022d}")
+        with page.expect_response(lambda r: "/me/player/queue?" in r.url and r.request.method == "POST"):
+            page.evaluate("uri=>tabPlayer.emit(uri,false,175000)", f"spotify:track:{3:022d}")
+        assert CALLS[-1] == ("queue", f"spotify:track:{512:022d}")
         with page.expect_response(
             lambda r: r.url.endswith("/events") and r.request.method == "POST"
             and any(e["kind"] == "skip" and e.get("phase") == "result"
@@ -553,6 +589,7 @@ def hosted(browser, tmp):
             )
         ):
             page.evaluate("tabPlayer.finish(true)")
+        page.wait_for_function("!document.querySelector('[aria-label=\"Anterior en DQueue\"]').disabled")
         assert CALLS == [("play", {"uris": [uri(i)]}) for i in (1, 3)]
         phone_queue("take")
         page.evaluate("uri=>tabPlayer.emit(uri)", uri(3))
@@ -637,6 +674,48 @@ def hosted(browser, tmp):
                    and e['attempt'] in intents for e in decisions)
         assert any(e["kind"] == "finish" and e["previous"] == 1 and e["current"] == 3
                    and e["automatic"] == 0 for e in decisions)
+        assert any(e["kind"] == "started" and e.get("track_key") and e.get("current_key") == e["track_key"]
+                   for e in decisions)
+        assert any(e["kind"] == "finish" and e.get("phase") == "result"
+                   and e.get("end_signal") == "player" and e.get("source_key")
+                   and len(e["planned_keys"]) == len(e["planned"]) > 0 for e in decisions)
+        # The APK sends only an account-scoped playlist key, order and positions.
+        # Follow the same path on a narrow browser and verify the actual selection.
+        page.close()
+        page = new_page()
+        page.set_viewport_size({"width": 375, "height": 800})
+        source = hashlib.sha256(f"playlist|{phone['owner']}|{PLAYLIST}".encode()).hexdigest()
+        order = hashlib.sha256((source + "|" + "|".join(uri(i) for i in (1, 2, 3))).encode()).hexdigest()
+        CALLS.clear()
+        page.goto(mobile_auth.WEB_CALLBACK + f"#dq={source}.{order}.2.1")
+        expect(button("Reproducir Segunda")).to_have_attribute("aria-current", "true")
+        assert page.url == mobile_auth.WEB_CALLBACK and not CALLS
+        button("Tomar el control").click()
+        expect(button("Tomar el control")).to_have_count(0)
+        button("Reproducir Segunda").click()
+        expect(button("Reanudar Spotify")).to_be_enabled()
+        assert CALLS == [("play", {"uris": [uri(2)]})]
+        with page.expect_response(lambda r: "/me/player/queue?" in r.url and r.request.method == "POST"):
+            page.evaluate("uri=>tabPlayer.emit(uri,false,179800)", uri(2))
+        assert CALLS[-1] == ("queue", uri(1))
+        page.evaluate("uri=>tabPlayer.emit(uri,false,100)", uri(1))
+        expect(button("Reproducir Segunda")).to_contain_text("Ya pasó")
+        button("Pausar Spotify").click()
+        button("Valorar esta escucha").click()
+        expect(page.get_by_text("Segunda · Artista · Completada", exact=True)).to_be_visible()
+        button("Satisfacción 4").click()
+        button("Esfuerzo 2").click()
+        with page.expect_response(lambda r: r.url.endswith("/events") and r.request.method == "POST"
+                                  and any(e["kind"] == "review" for e in r.request.post_data_json["events"])) as rated:
+            button("Guardar valoración").click()
+        assert rated.value.status == 200
+        assert any(e["kind"] == "review" and e["satisfaction"] == 4 and e["effort"] == 2 for e in decisions)
+        assert any(e.get("end_signal") == "transition" and e.get("phase") == "result" for e in decisions)
+        assert len(CALLS) == 2
+        page.goto(mobile_auth.WEB_CALLBACK + f"#dq={source}.{'0' * 64}.2")
+        page.reload()
+        expect(page.get_by_role("alert")).to_contain_text("La playlist cambió")
+        assert len(CALLS) == 2
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
         assert not errors, errors
     browser_context.close()

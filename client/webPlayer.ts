@@ -1,7 +1,7 @@
 // The SDK lives in the browser. Only this tab's ready event supplies a playback target.
 type State = {
   paused:boolean; position:number; duration:number;
-  track_window:{current_track:{uri:string};previous_tracks:{uri:string}[]};
+  track_window:{current_track:{uri:string};previous_tracks:{uri:string}[];next_tracks?:{uri:string}[]};
 };
 type Player = {
   connect():Promise<boolean>;
@@ -10,6 +10,7 @@ type Player = {
   getCurrentState():Promise<State|null>;
   pause():Promise<void>;
   resume():Promise<void>;
+  nextTrack():Promise<void>;
   seek(position:number):Promise<void>;
   setVolume(value:number):Promise<void>;
   getVolume():Promise<number>;
@@ -54,11 +55,13 @@ const autoplay='El navegador bloqueÃ³ el audio. Permite el sonido en esta pestaÃ
 export type Clock={uri:string;position:number;duration:number;paused:boolean;at:number};
 
 export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:string)=>Promise<void>,
-  playing:(value:boolean)=>void,finished:()=>void,error:(message:string)=>void,
-  progress:(clock?:Clock)=>void,volumeChanged:(level:number)=>void) {
+  playing:(value:boolean)=>void,finished:(advancedTo?:string,transition?:boolean)=>void,error:(message:string)=>void,
+  progress:(clock?:Clock)=>void,volumeChanged:(level:number)=>void,
+  enqueue?:(uri:string,device:string)=>Promise<unknown>) {
   let player:Player|undefined, ready:Promise<string>|undefined, closed=false;
   let rejectReady:((reason:Error)=>void)|undefined;
-  let expected='', last:{position:number;time:number}|undefined;
+  let expected='', last:{position:number;time:number;duration:number}|undefined;
+  let queued:string|undefined;
   let confirmed=false, ownPlayback=false;
   let volume:number|undefined;
 
@@ -68,6 +71,7 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
     const old=player;
     player=undefined;
     expected='';
+    queued=undefined;
     confirmed=ownPlayback=false;
     progress();
     last=undefined;
@@ -87,20 +91,28 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       // Only a local SDK event can signal Spotify advancing outside our selection.
       // Never use its next_tracks as candidates or control another Connect device.
       if (!state.paused && ownPlayback && (confirmed || !expected)) {
-        const advance=!!last;
+        const uri=state.track_window.current_track?.uri;
+        const advance=!!last && last.position+performance.now()-last.time>=last.duration-1500;
+        if (advance && uri && uri===queued) {
+          queued=undefined;
+          expected=uri;
+          changed(state);
+          finished(uri,true);
+          return;
+        }
         last=undefined;
         expected='';
         ownPlayback=confirmed=false;
         playing(false);
         progress();
-        void player?.pause().catch(()=>error(reconnect)).finally(()=>{if (advance && !closed && !expected) finished();});
+        void player?.pause().catch(()=>error(reconnect)).finally(()=>{if (advance && !closed && !expected) finished(undefined,true);});
       }
       return;
     }
     confirmed=ownPlayback=true;
     progress({uri:expected,position:state.position,duration:state.duration,paused:state.paused,at:performance.now()});
     if (!state.paused) {
-      last={position:state.position,time:performance.now()};
+      last={position:state.position,time:performance.now(),duration:state.duration};
       playing(true);
       return;
     }
@@ -165,21 +177,47 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       if (player) void player.activateElement().catch(()=>error(autoplay));
       else void connect().catch(()=>{});
     },
-    async play(uri:string) {
+    async play(uri:string,skip=false) {
       const device=await connect();
       const target=player;
       if (!target) throw new Error(reconnect);
+      // A late skip may pick the very track already submitted. Consume it once
+      // only if the SDK reports it at the front of this device's queue.
+      let advance=false;
+      if (skip && queued===uri && confirmed) {
+        const current=expected;
+        const state=await Promise.race([target.getCurrentState().catch(()=>null),
+          new Promise<null>(resolve=>setTimeout(()=>resolve(null),250))]);
+        if (target!==player) throw new Error(reconnect);
+        if (expected===uri && confirmed) return;
+        advance=expected===current && state?.track_window.current_track.uri===current &&
+          state.track_window.next_tracks?.[0]?.uri===uri;
+      }
       expected=uri;
+      queued=undefined;
       confirmed=false;
       progress();
       playing(false);
       last=undefined;
-      try {await start(uri,device);}
+      try {
+        if (advance) await target.nextTrack();
+        else await start(uri,device);
+      }
       catch (reason) {
         if (target===player) reset(reconnect);
         throw reason;
       }
       if (target!==player) throw new Error(reconnect);
+    },
+    async queueNext(current:string,next:string) {
+      if (!enqueue || !player || !last || !confirmed || expected!==current || queued) return;
+      const target=player;
+      // Treat an ambiguous response like a possible insertion. Repeating a POST
+      // could append the same track twice to Spotify's queue.
+      queued=next;
+      const device=await connect();
+      if (target!==player || expected!==current || queued!==next) return;
+      await enqueue(next,device);
     },
     async pause() {
       last=undefined;
@@ -189,7 +227,7 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       const target=player;
       if (!target || !confirmed || expected!==uri) return;
       const wasPlaying=!!last;
-      if (wasPlaying) last={position:ms,time:performance.now()};
+      if (wasPlaying && last) last={...last,position:ms,time:performance.now()};
       await target.seek(ms);
       if (target===player && expected===uri) {
         const state=await target.getCurrentState();

@@ -138,3 +138,23 @@ test('explicit dislike redirects sooner without storing a lasting preference', (
   const queued=apply(s,'queue',{id:manualId});
   assert.equal(apply(queued,'skip',{id:queued.current_id,rating:'dislike'}).current_id,manualId);
 });
+
+test('successive provider events consume only confirmed batch positions', () => {
+  const {followBatch,seekPosition}=require('../client/phonePlayback.ts');
+  const s={...session([track(1),track(2),track(3),track(4)]),current_id:1,manual_queue:[2],upcoming:[3,4]};
+  const order=selection(s);
+  const second=followBatch(s,order,'spotify:track:2');
+  assert.deepEqual(second.order,[2,3,4]);
+  const third=followBatch(second.queue,second.order,'spotify:track:3');
+  assert.equal(third.queue.current_id,3);
+  assert.equal(third.queue.revision,2);
+  assert.deepEqual(third.queue.history,[{id:1,action:'past'},{id:2,action:'past'}]);
+  assert.equal(followBatch(third.queue,third.order,'spotify:track:3').queue,third.queue);
+  assert.equal(followBatch(s,[1,2,2],'spotify:track:2'),undefined);
+  assert.equal(followBatch(s,[1,3,2],'spotify:track:2'),undefined);
+  assert.equal(followBatch(s,order,'other'),undefined);
+  assert.equal(seekPosition(200000,180000),179999);
+  assert.equal(seekPosition(-1,180000),0);
+  assert.equal(seekPosition(0,0),undefined);
+  assert.equal(seekPosition(NaN,180000),undefined);
+});

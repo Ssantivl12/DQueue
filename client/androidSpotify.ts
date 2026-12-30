@@ -4,7 +4,7 @@ export const redirectUri = hosted ? 'https://dqueue.salguerosantiago.dev/web/' :
 const base = 'https://dqueue.salguerosantiago.dev/api/mobile/';
 const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean;wifi():boolean};
 type Identity = {owner:string; name:string; refresh?:string};
-type Session = {library?:string;access:string; sync:string; expires:number;canReadPlayer:boolean};
+type Session = {library?:string;access:string; sync:string; expires:number;listeningDetails:boolean};
 let active:Identity|undefined;
 let tokens:Session|undefined;
 let renewing:Promise<Session>|undefined;
@@ -48,7 +48,8 @@ if (inApk || hosted) {
 }
 export const identity = () => active && {owner:active.owner, name:active.name};
 
-export const version = '0.16.1';
+export const listeningDetails = () => tokens?.listeningDetails===true;
+export const version = '0.18.0';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -100,7 +101,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>23 ? info.version : version;
+    return info.code>25 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -148,7 +149,8 @@ async function request(path:string, options:RequestInit, sync=false) {
   if (closed) throw new Error('Sesión cerrada.');
   lifetime.signal.addEventListener('abort',stop);
   const release=sync ? watchNetwork(()=>{if (!canSync()) stop();}) : undefined;
-  const timeout = setTimeout(stop,20000);
+  const control=inApk && !sync && (path==='queue' || path==='config');
+  const timeout = setTimeout(stop,control?8000:20000);
   try {
     const webAuth=hosted && (path==='session' || path==='logout');
     const headers=new Headers(options.headers);
@@ -156,6 +158,10 @@ async function request(path:string, options:RequestInit, sync=false) {
     return await fetchService('DQueue',base+path, {...options, headers,
       credentials:webAuth?'same-origin':'omit', redirect:'error',
       cache:'no-store', signal:controller.signal});
+  } catch (error) {
+    if (control && controller.signal.aborted && !closed)
+      throw new Error('DQueue tardó en responder. Comprueba la conexión antes de reintentar.');
+    throw error;
   } finally {
     clearTimeout(timeout);
     lifetime.signal.removeEventListener('abort', stop);
@@ -183,8 +189,8 @@ export async function authorize(popup?:Window) {
   const query = new URLSearchParams({
     client_id, response_type:'code', redirect_uri:redirectUri, state, show_dialog:hosted?'false':'true',
     code_challenge_method:'S256', code_challenge:base64url(new Uint8Array(digest)),
-    scope:'playlist-read-private playlist-read-collaborative user-library-read user-modify-playback-state'+
-      ' user-read-playback-state'+(hosted ? ' streaming user-read-email user-read-private' : ''),
+    scope:'playlist-read-private playlist-read-collaborative user-library-read'+
+      (hosted ? ' user-modify-playback-state streaming user-read-email user-read-private' : ''),
   });
   const url='https://accounts.spotify.com/authorize?' + query;
   if (!popup) {location.assign(url);return;}
@@ -240,7 +246,7 @@ async function exchange(body:Record<string,string>, expected?:string):Promise<Se
   active = next;
   report('connected');
   return tokens = {library:result.library_key,access:result.access_token, sync:result.sync_token,
-    expires:Date.now()+result.expires_in*1000,canReadPlayer:result.can_read_player===true};
+    expires:Date.now()+result.expires_in*1000,listeningDetails:result.listening_details===true};
 }
 
 export async function finishLogin(query:string) {
@@ -430,11 +436,26 @@ async function spotify(path:string, method='GET', body?:unknown, signal=lifetime
   const current = await session();
   if (method==='GET' && !canSync()) throw new Error(waitReason());
   checkSpotifyLimit(endpoint);
-  const response = await fetchService('Spotify','https://api.spotify.com/v1/' + path, {
-    method, credentials:'omit', redirect:'error', cache:'no-store', signal,
-    headers:{Authorization:'Bearer ' + current.access, ...(body !== undefined && {'Content-Type':'application/json'})},
-    body:JSON.stringify(body),
-  });
+  if (signal.aborted) throw signal.reason;
+  const command=method!=='GET' && path.startsWith('me/player/') ? new AbortController() : undefined;
+  const stop=()=>command?.abort();
+  if (command) signal.addEventListener('abort',stop);
+  const timer=command ? setTimeout(stop,8000) : undefined;
+  let response:Response;
+  try {
+    response = await fetchService('Spotify','https://api.spotify.com/v1/' + path, {
+      method, credentials:'omit', redirect:'error', cache:'no-store', signal:command?.signal ?? signal,
+      headers:{Authorization:'Bearer ' + current.access, ...(body !== undefined && {'Content-Type':'application/json'})},
+      body:JSON.stringify(body),
+    });
+  } catch (error) {
+    if (command?.signal.aborted && !closed)
+      throw new Error('Spotify no confirmó la orden. Comprueba qué está sonando antes de reintentar.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort',stop);
+  }
   if (!response.ok) {
     if (response.status===429) {
       const details=(await response.json().catch(()=>null))?.error;
@@ -581,108 +602,17 @@ export async function playlists(signal=lifetime.signal) {
   return items;
 }
 
-const playbackFailure:Record<string,string>={
-  install:'Instala Spotify en este teléfono para reproducir desde DQueue.',
-  login:'Inicia sesión en Spotify en este teléfono con la misma cuenta que usas en DQueue.',
-  authorize:'La autorización de Spotify para reproducir se canceló o fue denegada.',
-  registration:'Spotify no aceptó el registro de DQueue para reproducir en Android.',
-  premium:'Necesitas Spotify Premium para elegir canciones desde DQueue.',
-  timeout:'Spotify tardó en responder. Vuelve a pulsar reproducir.',
-};
-
-async function playOnPhone(uris:string[]):Promise<'phone'|'partial'> {
-  const bridge=(window as Window & {DQueueSpotify?:{
-    play(id:string,clientId:string,uris:string):void;
-    cancel(id:string):void;
-  }}).DQueueSpotify;
-  if (!bridge) throw new Error('Actualiza DQueue para iniciar Spotify desde este teléfono.');
-  const clientId=await spotifyClientId();
-  if (!active || closed) throw new Error('Sesión cerrada.');
-  return new Promise((resolve,reject)=>{
-    const id=crypto.randomUUID();
-    function cleanup() {
-      clearTimeout(timer);
-      window.removeEventListener('dqueue-spotify',done);
-      lifetime.signal.removeEventListener('abort',cancel);
-    }
-    function fail(message:string) {
-      cleanup();
-      reject(new Error(message));
-    }
-    function cancel() {
-      bridge?.cancel(id);
-      fail('Sesión cerrada.');
-    }
-    function done(event:Event) {
-      const result=(event as CustomEvent<{id:string;status:string}>).detail;
-      if (result?.id!==id) return;
-      if (result.status==='ok' || result.status==='partial') {
-        cleanup();
-        resolve(result.status==='ok' ? 'phone' : 'partial');
-      } else fail(playbackFailure[result.status] ?? 'No se pudo iniciar Spotify en este teléfono.');
-    }
-    const timer=setTimeout(()=>{
-      bridge.cancel(id);
-      fail(playbackFailure.timeout);
-    },65000);
-    window.addEventListener('dqueue-spotify',done);
-    lifetime.signal.addEventListener('abort',cancel);
-    try {bridge.play(id,clientId,JSON.stringify(uris));}
-    catch {fail('No se pudo iniciar Spotify en este teléfono.');}
-  });
-}
-
-export async function play(uris:string[],resume=false):Promise<'device'|'phone'|'partial'> {
-  try {
-    await startPlayback(resume ? undefined : uris);
-    return 'device';
-  } catch (error) {
-    if (inApk && error instanceof SpotifyError && error.noActiveDevice) return playOnPhone(uris);
-    throw error;
-  }
-}
-
-// Read on an explicit edit only. Do not poll, store the player's state, or
-// start a paused or unrelated device just to replace its pending selection.
-export async function playingNow(timeoutMs=3500) {
-  if (!inApk || !canSync() || !(await session()).canReadPlayer) return;
-  const controller=new AbortController();
-  const timeout=setTimeout(()=>controller.abort(),timeoutMs);
-  try {
-    const state=await spotify('me/player','GET',undefined,controller.signal);
-    if (state?.item?.type!=='track' || typeof state.item.uri!=='string') return;
-    return {uri:state.item.uri as string,playing:state.is_playing===true,
-      device:state.device?.id as string|undefined,ms:state.progress_ms as number,
-      duration:state.item.duration_ms as number,at:performance.now()};
-  } finally {clearTimeout(timeout);}
-}
-
-export async function replaceUpcoming(uris:string[],state:Awaited<ReturnType<typeof playingNow>>) {
-  if (!state?.playing || !state.device || state.uri!==uris[0] || !canSync() ||
-      !Number.isSafeInteger(state.ms) || state.ms<0 || !Number.isSafeInteger(state.duration)) return false;
-  const elapsed=Math.round(performance.now()-state.at);
-  if (elapsed>3000 || state.ms+elapsed+3000>=state.duration) return false;
-  await spotify('me/player/play?device_id='+encodeURIComponent(state.device),'PUT',
-    {uris,position_ms:state.ms+elapsed});
-  return true;
-}
-
-function startPlayback(uris?:string[],device?:string) {
-  const target=device ? '?device_id='+encodeURIComponent(device) : '';
-  return spotify('me/player/play'+target,'PUT',uris ? {uris} : undefined);
-}
-
 export const webPlayerToken = async () => (await session()).access;
+export function enqueueInBrowser(uri:string,device:string) {
+  const query=new URLSearchParams({uri,device_id:device});
+  return spotify('me/player/queue?'+query,'POST');
+}
 export async function playInBrowser(uri:string,device:string) {
   try {
-    await startPlayback([uri],device);
+    await spotify('me/player/play?device_id='+encodeURIComponent(device),'PUT',{uris:[uri]});
   } catch (error) {
     if (error instanceof SpotifyError && error.status===404)
       throw new Error('Spotify perdió la conexión con esta pestaña. Vuelve a pulsar reproducir.');
     throw error;
   }
-}
-export function control(action: 'pause'|'next'|'previous'|'queue', uri: string) {
-  const suffix = action === 'queue' ? '?uri=' + encodeURIComponent(uri) : '';
-  return spotify('me/player/' + action + suffix, action==='pause' ? 'PUT' : 'POST');
 }

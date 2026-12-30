@@ -244,3 +244,75 @@ def test_skip_summary_without_samples(tmp_path, monkeypatch):
     assert summary["first_5s"] == summary["last_5s"] == 0
     assert all(value is None for key, value in summary.items()
                if key not in {"successful", "measured", "missing", "first_5s", "last_5s"})
+
+
+def test_listening_summary_orders_actions_and_measures_pass_fingerprint_coverage(tmp_path, monkeypatch):
+    monkeypatch.delenv("DQUEUE_MOBILE_CLIENT_ID", raising=False)
+    monkeypatch.setenv("DQUEUE_SYNC_TOKEN", "test")
+    path = tmp_path / "account.db"
+    base = {
+        "session": "a" * 32, "pass_number": 1, "direction": "seguir",
+        "automatic": 1, "outcome": "applied", "surface": "local",
+    }
+
+    def event(n, revision, kind, **changes):
+        return {**base, "id": f"{n:032x}", "revision": revision,
+                "kind": kind, **changes}
+
+    events = [
+        event(1, 1, "finish", track=10, current=11, track_key="b" * 64, end_signal="player"),
+        # The receiver stores this alongside finish with the same revision.
+        event(2, 1, "play", previous=10, current=11, surface="web"),
+        event(3, 2, "finish", track=11, current=12, surface="web", end_signal="transition"),
+        event(4, 3, "skip", previous=12, current=13, outcome="failed"),
+        # Seeking within a song and failed skips are not changes of track.
+        event(5, 4, "seek", current=12, position_ms=1000),
+        event(6, 5, "finish", track=12, current=14),
+        # A manual play breaks the continuity even when a later finish arrives.
+        event(7, 6, "play", previous=14, current=20),
+        event(8, 7, "finish", track=14, current=15),
+        event(9, 8, "finish", track=15, current=16),
+        event(10, 1, "finish", pass_number=2, track=30, current=31,
+              surface="web"),
+        event(11, 1, "play", pass_number=3, current=40),
+        event(12, 1, "started", current=10, track=10, track_key="b" * 64),
+        event(13, 1, "started", current=30, track=30, pass_number=2, track_key="b" * 64),
+    ]
+    with TestClient(create_app(path), headers={"authorization": "Bearer test"}) as api:
+        # Delivery order is deliberately reversed; revisions are action order.
+        response = api.post("/api/mobile/events", json={"events": list(reversed(events))})
+        assert response.status_code == 200, response.text
+
+    assert inspect_database(path)["listening"] == {
+        "observed_starts": 2,
+        "distinct_started_fingerprints": 1,
+        "completed": 6,
+        "by_player": 1,
+        "by_transition": 1,
+        "unspecified_end": 4,
+        "with_track_fingerprint": 1,
+        "fingerprint_coverage_percent": 16.67,
+        "passes_with_completions": 2,
+        "passes_with_fingerprints": 1,
+        "pass_fingerprint_coverage_percent": 50.0,
+        "longest_streak": 3,
+    }
+
+
+def test_private_listening_details_validate_observations_and_positions():
+    from dqueue.mobile import Event
+
+    observation = {
+        "id": "a" * 32, "session": "b" * 32, "pass_number": 1, "revision": 1,
+        "kind": "started", "outcome": "applied", "direction": "seguir", "automatic": 1,
+        "current": 5, "track": 5, "track_ms": 120000, "track_key": "c" * 64,
+        "source_key": "d" * 64, "planned": [7, 9], "planned_keys": ["e" * 64, "f" * 64],
+    }
+    assert Event(**observation).track_ms == 120000
+    for change in (
+        {"track": 7}, {"outcome": "sent"}, {"end_signal": "transition"},
+        {"planned_keys": ["e" * 64]}, {"source_key": "spotify:playlist:private"},
+        {"track_ms": 0}, {"planned_keys": ["title", "artist"]},
+    ):
+        with pytest.raises(ValidationError):
+            Event(**{**observation, **change})

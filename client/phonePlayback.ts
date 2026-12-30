@@ -33,3 +33,18 @@ export function align(s:Session,submitted:number[],uri:string):Session {
     automatic:(s.automatic ?? 0)+Math.max(0,index-s.manual_queue.length),
     rejected:undefined,skips:0};
 }
+
+// Advance through the remaining *sent* prefix, never through a guessed order.
+export function followBatch(s:Session,order:number[],uri:string) {
+  if (s.current_id==null || order[0]!==s.current_id) return;
+  if (s.tracks[s.current_id-1]?.spotify_uri===uri) return {queue:s,order};
+  const next=align(s,order,uri);
+  if (next===s || !next.current_id) return;
+  return {queue:{...next,revision:s.revision+1},order:order.slice(order.indexOf(next.current_id))};
+}
+
+export function seekPosition(value:number,duration:number) {
+  if (!Number.isFinite(value) || !Number.isSafeInteger(duration) || duration<=0) return;
+  // Spotify can advance the queue if a seek goes past the end.
+  return Math.max(0,Math.min(Math.round(value),duration-1));
+}

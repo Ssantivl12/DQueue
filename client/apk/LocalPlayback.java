@@ -22,13 +22,48 @@ public final class LocalPlayback extends Service {
     private static final String CHANNEL = "local-playback";
     private static WeakReference<WebView> host = new WeakReference<>(null);
     private static LocalPlayback service;
-    private static String title = "";
+    private static String title = "", artist = "";
+    private static boolean hasNext;
+    private MainActivity.PlaybackPage retained;
+
+    static boolean retain(MainActivity.PlaybackPage page) {
+        if (service == null || !service.foreground || host.get()!=page.view) return false;
+        service.retained = page;
+        return true;
+    }
+
+    static boolean owns(MainActivity.PlaybackPage page) {
+        return service != null && service.retained == page;
+    }
+
+    static MainActivity.PlaybackPage takePage() {
+        if (service == null) return null;
+        MainActivity.PlaybackPage page = service.retained;
+        service.retained = null;
+        return page;
+    }
     private static boolean playing;
     private static long position, duration;
     private final Handler handler = new Handler();
     private MediaSession session;
-    private boolean foreground;
-    private final Runnable idle = () -> { if (!playing) stopSelf(); };
+    private boolean foreground, wasPlaying;
+    private long lastPosition;
+    private final Runnable idle = () -> {
+        if (playing) return;
+        WebView page = host.get();
+        if (page != null) page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-idle'))",null);
+        stopSelf();
+    };
+    // WebView timers may be throttled while the screen is locked.
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            WebView page = host.get();
+            if (page == null) return;
+            if (!page.isShown() || page.getWindowVisibility()!=WebView.VISIBLE)
+                page.evaluateJavascript("window.dispatchEvent(new Event('dqueue-tick'))",null);
+            handler.postDelayed(this,5000);
+        }
+    };
 
     static void detach(Context context, WebView page) {
         if (host.get() != page) return;
@@ -38,13 +73,15 @@ public final class LocalPlayback extends Service {
         context.stopService(new Intent(context,LocalPlayback.class));
     }
 
-    static void update(Context context, WebView page, String name, boolean active, long ms, long total) {
+    static void update(Context context, WebView page, String name, boolean active, long ms, long total, String by, boolean next) {
         if (name == null || name.isEmpty()) {
             detach(context,page);
             return;
         }
         host = new WeakReference<>(page);
         title = name;
+        artist = by == null || by.isEmpty() ? "DQueue" : by;
+        hasNext = next;
         position = Math.max(0,ms);
         duration = Math.max(0,total);
         playing = active;
@@ -71,7 +108,8 @@ public final class LocalPlayback extends Service {
         super.onCreate();
         service = this;
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Música local",NotificationManager.IMPORTANCE_LOW));
+        handler.postDelayed(tick,5000);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Reproducción de DQueue",NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this,"DQueue");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { send("play",0); }
@@ -92,31 +130,37 @@ public final class LocalPlayback extends Service {
     }
 
     private void refresh() {
-        handler.removeCallbacks(idle);
+        if (playing || wasPlaying || !foreground || position!=lastPosition) {
+            handler.removeCallbacks(idle);
+            if (!playing) handler.postDelayed(idle,120000);
+        }
+        wasPlaying=playing;
+        lastPosition=position;
         if (title.isEmpty() || host.get()==null) { stopSelf();return; }
         session.setMetadata(new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE,title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST,"DQueue")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST,artist)
             .putLong(MediaMetadata.METADATA_KEY_DURATION,duration).build());
         session.setPlaybackState(new PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
-                | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO)
+                | (hasNext ? PlaybackState.ACTION_SKIP_TO_NEXT : 0) | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                | (duration>0 ? PlaybackState.ACTION_SEEK_TO : 0))
             .setState(playing?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,position,playing?1f:0f).build());
         session.setActive(true);
         PendingIntent open = PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
         session.setSessionActivity(open);
-        Notification note = new Notification.Builder(this,CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText("DQueue")
+        Notification.Builder builder = new Notification.Builder(this,CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle(title).setContentText(artist)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setContentIntent(open)
-            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2))
+            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(hasNext ? new int[]{0,1,2} : new int[]{0,1}))
             .addAction(action(android.R.drawable.ic_media_previous,"Anterior","previous"))
-            .addAction(playing?action(android.R.drawable.ic_media_pause,"Pausar","pause"):action(android.R.drawable.ic_media_play,"Reproducir","play"))
-            .addAction(action(android.R.drawable.ic_media_next,"Siguiente","next")).build();
+            .addAction(playing?action(android.R.drawable.ic_media_pause,"Pausar","pause"):action(android.R.drawable.ic_media_play,"Reproducir","play"));
+        if (hasNext) builder.addAction(action(android.R.drawable.ic_media_next,"Siguiente","next"));
+        Notification note = builder.build();
         if (playing || !foreground) {
             try { startForeground(42,note); foreground=true; }
             catch (IllegalStateException unavailable) { stopSelf();return; }
         } else getSystemService(NotificationManager.class).notify(42,note);
-        if (!playing) handler.postDelayed(idle,120000);
     }
 
     @Override public int onStartCommand(Intent intent,int flags,int id) {
@@ -130,6 +174,12 @@ public final class LocalPlayback extends Service {
 
     @Override public void onDestroy() {
         handler.removeCallbacks(idle);
+        handler.removeCallbacks(tick);
+        if (retained != null) {
+            host.clear();
+            retained.destroy();
+            retained = null;
+        }
         unregisterReceiver(noisy);
         session.release();
         stopForeground(STOP_FOREGROUND_REMOVE);
