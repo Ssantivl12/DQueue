@@ -5,9 +5,9 @@ import type {Clock} from './webPlayer';
 export type Repeat='off'|'all'|'one';
 type Props={
   title:string;artist:string;cover:ReactNode;playing:boolean;busy:boolean;blocked:boolean;
-  current:boolean;canNext:boolean;complete:boolean;shuffle:boolean;repeat:Repeat;
+  current:boolean;canNext:boolean;complete:boolean;repeat:Repeat;
   clock?:Clock;duration:number;level:number;
-  play:()=>void;previous:()=>void;next:()=>void;mix:()=>void;loop:()=>void;
+  play:()=>void;previous:()=>void;next:()=>void;loop:()=>void;
   seek:(ms:number)=>void;volume:(level:number)=>void;
 };
 
@@ -88,7 +88,6 @@ export function WebTransport(p:Props) {
     <style>{styles}</style>
     <div className="dq-song">{p.cover}<div><strong>{p.title}</strong><span>{p.artist}</span></div></div>
     <div className="dq-buttons">
-      {control('shuffle','Aleatorio',p.mix,p.busy || p.complete,p.shuffle)}
       {control('skip-back','Anterior en DQueue',p.previous,p.busy || !p.current)}
       {control(p.playing?'pause':'play',p.current?(p.playing?'Pausar Spotify':'Reanudar Spotify'):
         p.complete?'Otra pasada':'Reproducir lista',p.play,p.busy,undefined,true)}
@@ -118,6 +117,7 @@ const styles=`
 .dq-song span,.dq-volume span{color:#b4bfd7;font-size:13px;margin-top:3px}
 .dq-volume{grid-area:volume;justify-content:flex-end;gap:4px}.dq-volume input{width:min(110px,54%)}
 .dq-buttons{grid-area:buttons;gap:5px;justify-content:center}
+.dq-buttons::before{content:"";flex:0 0 38px}
 .dq-bar button{display:flex;align-items:center;justify-content:center;position:relative;cursor:pointer;
  width:38px;height:38px;color:#d7deed;background:none;border:0;border-radius:50%;padding:0;flex-shrink:0}
 .dq-bar button:hover:not(:disabled){background:#242940;color:white}

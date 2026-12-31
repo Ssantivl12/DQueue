@@ -7,7 +7,37 @@ from pydantic import ValidationError
 
 from dqueue.mobile import create_app
 from dqueue.mobile_queue import Exchange, exchange
-from scripts.audit_mobile import inspect_database
+from scripts.audit_mobile import inspect_database, review_comments
+
+
+def test_song_fit_is_private_per_account_and_pass_and_latest_wins(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.delenv('DQUEUE_MOBILE_CLIENT_ID', raising=False)
+    accounts = tmp_path / 'users'
+    accounts.mkdir()
+    for owner, token in (('a' * 32, 'one'), ('b' * 32, 'two')):
+        (accounts / (owner + '.sha256')).write_text(hashlib.sha256(token.encode()).hexdigest())
+    monkeypatch.setenv('DQUEUE_SYNC_USERS', str(accounts))
+    base = {'id': '1' * 32, 'session': '2' * 32, 'pass_number': 1,
+            'revision': 1, 'occurred_at': 1, 'direction': 'seguir', 'automatic': 0,
+            'kind': 'song_fit', 'track': 1, 'outcome': 'applied', 'rating': 'like'}
+    with TestClient(create_app(tmp_path / 'sync.sqlite3')) as api:
+        def send(token, event):
+            return api.post('/api/mobile/events', headers={'Authorization': 'Bearer ' + token},
+                            json={'events': [event]})
+        clear = {**base, 'id': '3' * 32, 'occurred_at': 3, 'rating': None}
+        changed = {**base, 'id': '4' * 32, 'occurred_at': 2, 'rating': 'dislike'}
+        assert send('one', clear).status_code == 200
+        assert send('one', base).status_code == 200
+        assert send('one', changed).status_code == 200
+        assert send('one', {**base, 'id': '5' * 32, 'pass_number': 2}).status_code == 200
+        assert send('two', {**base, 'rating': 'dislike'}).status_code == 200
+        assert send('one', {**base, 'track': None}).status_code == 422
+        assert send('one', {**base, 'rating': 'maybe'}).status_code == 422
+    first, second = (tmp_path / (owner * 32 + '.sqlite3') for owner in ('a', 'b'))
+    assert inspect_database(first)['song_fits'] == {'fit': 1, 'not_fit': 0}
+    assert inspect_database(second)['song_fits'] == {'fit': 0, 'not_fit': 1}
 
 
 def test_linked_attempt_and_large_indices(tmp_path, monkeypatch):
@@ -54,6 +84,57 @@ def test_linked_attempt_and_large_indices(tmp_path, monkeypatch):
             "json_extract(payload,'$.outcome') FROM mobile_events ORDER BY id"
         ).fetchall()
     assert rows == [("intent", "b" * 32, None), ("result", "b" * 32, "failed")]
+
+
+def test_review_comments_are_private_explicit_and_latest(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.delenv("DQUEUE_MOBILE_CLIENT_ID", raising=False)
+    accounts = tmp_path / "users"
+    accounts.mkdir()
+    for owner, token in (("a" * 32, "one"), ("b" * 32, "two")):
+        (accounts / (owner + ".sha256")).write_text(hashlib.sha256(token.encode()).hexdigest())
+    monkeypatch.setenv("DQUEUE_SYNC_USERS", str(accounts))
+    base = {"id": "1" * 32, "session": "2" * 32, "pass_number": 1,
+            "revision": 1, "direction": "seguir", "automatic": 0,
+            "kind": "review", "satisfaction": 4, "effort": 2}
+    with TestClient(create_app(tmp_path / "sync.sqlite3")) as api:
+        def send(token, event):
+            return api.post('/api/mobile/events', headers={'Authorization': 'Bearer ' + token},
+                            json={'events': [event]})
+        assert send('one', base).status_code == 200  # Existing clients remain valid.
+        comment = {**base, 'id': '3' * 32, 'occurred_at': 2, 'comment': 'Cambio brusco',
+                   'language': 'es', 'current': 4}
+        assert send('one', comment).status_code == 200
+        assert send('one', comment).status_code == 200
+        assert send('one', {**comment, 'comment': 'x' * 2001}).status_code == 422
+        assert send('one', {**comment, 'kind': 'play'}).status_code == 422
+        assert send('two', {**base, 'comment': 'Otra cuenta'}).status_code == 200
+    first, second = (tmp_path / (owner * 32 + '.sqlite3') for owner in ('a', 'b'))
+    assert 'Cambio brusco' not in str(inspect_database(first))
+    assert [row['comment'] for row in review_comments(first)] == ['Cambio brusco']
+    assert review_comments(first)[0]['language'] == 'es'
+    assert review_comments(first)[0]['current_track'] == 4
+    assert inspect_database(first)["reviews"]["rated_passes"] == 1
+    assert [row['comment'] for row in review_comments(second)] == ['Otra cuenta']
+    with TestClient(create_app(tmp_path / 'sync.sqlite3')) as api:
+        cleared = {**base, 'id': '4' * 32, 'revision': 2, 'comment': ''}
+        assert api.post('/api/mobile/events', headers={'Authorization': 'Bearer one'},
+                        json={'events': [cleared]}).status_code == 200
+    assert review_comments(first) == []
+
+
+def test_language_event_validation():
+    from dqueue.mobile import Event
+
+    event = {"id": "1" * 32, "session": "2" * 32, "pass_number": 1,
+             "revision": 1, "direction": "seguir", "automatic": 0,
+             "kind": "language", "language": "es"}
+    assert Event(**event).language == "es"
+    assert Event(**{**event, "language": None}).language is None
+    for invalid in ("ES", "spa", "1a", "es\n", 42):
+        with pytest.raises(ValidationError):
+            Event(**{**event, "language": invalid})
 
 
 def test_event_delivery_reorder_restart_and_failed_batch(tmp_path, monkeypatch):
@@ -167,6 +248,7 @@ def test_queue_history_cannot_invent_feedback(tmp_path):
         "pass_number": 1,
         "size": 5,
         "current_id": 4,
+        "language": "es",
         "manual_queue": [],
         "upcoming": [5],
         "past": [1, 2, 3],
@@ -178,6 +260,7 @@ def test_queue_history_cannot_invent_feedback(tmp_path):
     }
     reply, changed = exchange(path, Exchange(device=device, action="claim", queue=snapshot))
     assert changed and reply["queue"]["automatic"] == 2
+    assert exchange(path, Exchange(device=device))[0]["queue"]["language"] == "es"
     assert exchange(path, Exchange(device=device))[0]["queue"]["skipped"] == [2]
     large = Exchange(device=device, queue={**snapshot, "size": 10001, "upcoming": [10001]})
     assert large.queue.upcoming == [10001]

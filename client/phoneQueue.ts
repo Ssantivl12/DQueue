@@ -31,23 +31,53 @@ export async function index() {
   return catalog;
 }
 
-export function lookup(bytes: Uint8Array, isrc: string) {
+function locate(bytes:Uint8Array,isrc:string,width:number) {
   if (!/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc)) return;
-  let lo = 0, hi = bytes.length / 21;
+  let lo = 0, hi = bytes.length / width;
   while (lo < hi) {
-    const mid = (lo + hi) >>> 1, p = mid * 21;
+    const mid = (lo + hi) >>> 1, p = mid * width;
     let cmp = 0;
     for (let i=0; i<12 && !cmp; i++) cmp = bytes[p+i] - isrc.charCodeAt(i);
     if (cmp < 0) lo = mid + 1;
     else if (cmp > 0) hi = mid;
-    else return {
+    else return p;
+  }
+}
+
+// Separate, optional index: a missing language must never disable ordinary playback.
+let languages:Uint8Array|undefined;
+let loadingLanguages:Promise<void>|undefined;
+export function loadLanguages() {
+  return loadingLanguages ??= fetch('/assets/languages-20261210.bin').then(async response=>{
+    if (!response.ok) throw new Error();
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length%14) throw new Error();
+    languages=bytes;
+  }).catch(()=>{
+    loadingLanguages=undefined;
+    throw new Error('No se pudo cargar el índice de idiomas. Vuelve a intentarlo.');
+  });
+}
+
+export function trackLanguage(track:Track,bytes=languages) {
+  if (track.language) return track.language;
+  const code=bytes && normalizeISRC(track.recording_id);
+  if (!bytes || !code) return;
+  const p=locate(bytes,code,14);
+  if (p===undefined) return;
+  const lang=String.fromCharCode(bytes[p+12],bytes[p+13]);
+  return /^[a-z]{2}$/.test(lang) ? lang : undefined;
+}
+
+export function lookup(bytes: Uint8Array, isrc: string) {
+  const p=locate(bytes,isrc,21);
+  if (p!==undefined) return {
       scores:Object.fromEntries(axes.flatMap((name,i)=>bytes[p+16+i] ? [[name,(bytes[p+16+i]-1)/254]] : [])) as Record<string,number>,
       tempo:bytes[p+12] || null,
       ab_loudness:bytes[p+13] ? (bytes[p+13]-1)/254 : null,
       onset_rate:bytes[p+14] ? (bytes[p+14]-1)/10 : null,
       tags:moods.filter((_,bit) => bytes[p+15] & (1 << bit)).map(name => 'mood_'+name),
-    };
-  }
+  };
 }
 
 export function uid() {
@@ -181,9 +211,13 @@ export function energy(t:Track): number|null {
   return 0.7*(t.ab_loudness-0.5) + 0.3*(Math.min(t.onset_rate/6,1)-0.5);
 }
 
-function mask(t:Track) {
-  return (Number(!!t.genreContext)<<7) | (Number(t.emotion?.mine.valence!=null)<<5) | (Number(t.emotion?.mine.arousal!=null)<<6) | Number(!!t.tags.length) | (Number(t.tempo != null)<<1) | (Number(t.loudness != null)<<2)
+function measurementMask(t:Track) {
+  return (Number(t.emotion?.mine.valence!=null)<<5) | (Number(t.emotion?.mine.arousal!=null)<<6) | Number(!!t.tags.length) | (Number(t.tempo != null)<<1) | (Number(t.loudness != null)<<2)
     | (Number(t.ab_loudness != null)<<3) | (Number(t.onset_rate != null)<<4);
+}
+
+function mask(t:Track) {
+  return (Number(!!t.genreContext)<<7) | measurementMask(t);
 }
 
 function edge(a:Track,b:Track) {
@@ -192,15 +226,17 @@ function edge(a:Track,b:Track) {
     cost += w * (Math.min(1,Math.abs(delta))-0.7);
     weight += w;
   }
+  const mood=affectDistance(a.emotion?.mine,b.emotion?.mine);
   if (a.tags.length && b.tags.length) {
     const shared = a.tags.filter(name => b.tags.includes(name)).length;
-    add(0.62,1-shared/(a.tags.length+b.tags.length-shared));
+    // When labels no longer overlap, use the measured distance instead of
+    // treating every change of label as the largest possible jump.
+    if (shared || mood==null) add(0.62,1-shared/(a.tags.length+b.tags.length-shared));
   }
   if (a.tempo != null && b.tempo != null) add(0.28,(a.tempo-b.tempo)/90);
   if (a.loudness != null && b.loudness != null) add(0.10,(a.loudness-b.loudness)/20);
   else if (a.ab_loudness != null && b.ab_loudness != null) add(0.07,(a.ab_loudness-b.ab_loudness)/0.6);
   if (a.onset_rate != null && b.onset_rate != null) add(Math.min(0.03,1-weight),(a.onset_rate-b.onset_rate)/6);
-  const mood=affectDistance(a.emotion?.mine,b.emotion?.mine);
   if (mood!=null) cost=.65*cost+.35*mood;
   // A documented match is weak evidence. Different taxonomies or missing
   // genres are inconclusive. Never infer mood or energy from this context.
@@ -226,11 +262,14 @@ export function neighbors(s:Session, t:Track) {
       .map(b => ({id:b.id,distance:edge(t,b)})).sort((a,b) => a.distance-b.distance).slice(0,5)};
 }
 
-// Rank ties by the selected recording and candidate, independently of the order
-// in which Spotify paginated the library. A shuffle gets its own per-pass seed.
-function rank(seed:string,track:Track) {
-  let value=0;
-  for (const c of seed+'|'+track.spotify_uri) value=(Math.imul(value,31)+c.charCodeAt(0))|0;
+// Keep the order reproducible across devices and independent of Spotify pagination.
+function hash(text:string,value=0) {
+  for (const c of text) value=(Math.imul(value,31)+c.charCodeAt(0))|0;
+  return value;
+}
+
+function rank(seed:number,track:Track) {
+  let value=hash(track.spotify_uri ?? String(track.id),seed);
   value=Math.imul(value^(value>>>16),0x45d9f3b);
   return (value^(value>>>16))>>>0;
 }
@@ -245,10 +284,41 @@ export function replan(s:Session,tracks=s.tracks) {
   return next;
 }
 
+// Reserve explicit choices first. Two playlist positions can identify the
+// same recording even when the provider gives the releases different URIs.
+function candidates(s:Session,keep:boolean) {
+  const ids=new Set<number>(), uris=new Set<string>(), codes=new Set<string>();
+  function reserve(t:Track) {
+    const uri=t.spotify_uri, code=normalizeISRC(t.recording_id);
+    const duplicate=ids.has(t.id) || (uri && uris.has(uri)) || (code && codes.has(code));
+    ids.add(t.id);
+    if (uri) uris.add(uri);
+    if (code) codes.add(code);
+    return !duplicate;
+  }
+  for (const entry of s.history) reserve(s.tracks[entry.id-1]);
+  if (s.current_id) reserve(s.tracks[s.current_id-1]);
+  for (const id of s.manual_queue) reserve(s.tracks[id-1]);
+  const eligible=(t:Track)=>(!s.language || trackLanguage(t)===s.language) && reserve(t);
+  const upcoming=keep ? s.upcoming.filter(id=>eligible(s.tracks[id-1])) : [];
+  return {upcoming,remaining:s.tracks.filter(eligible)};
+}
+
+export function availableCount(s:Session) {
+  return Number(!!s.current_id)+s.manual_queue.length+candidates(s,false).remaining.length;
+}
+
+// Older saved queues may contain repeated recordings or a depleted window.
+export function restorePlan(s:Session) {
+  if (!s.current_id && !s.manual_queue.length) return s;
+  const next={...s};
+  fill(next,false);
+  return next;
+}
+
 function fill(s:Session, reset=true, explicitDislike=false) {
-  if (reset) s.upcoming = [];
-  const exclude = new Set([...s.manual_queue,...s.upcoming,s.current_id,...s.history.map(e=>e.id)]);
-  const remaining = s.tracks.filter(t => !exclude.has(t.id));
+  const {upcoming,remaining}=candidates(s,!reset);
+  s.upcoming=upcoming;
   const at = (id?:number|null) => id ? s.tracks[id-1] : undefined;
   const anchor = at(s.anchor), rejected = at(s.rejected);
   const anchorPast=anchor && s.history.find(e=>e.id===anchor.id);
@@ -270,9 +340,14 @@ function fill(s:Session, reset=true, explicitDislike=false) {
   // An unchanged tie-breaker would replay the old plan on sparse playlists
   // even after repeated corrections. Leave explicit shuffle untouched.
   const explore=rejected && (explicitDislike || (s.skips ?? 0)>=2);
-  const seed=s.shuffle || (explore ? 'skip|'+rejected.spotify_uri : anchor?.spotify_uri);
   const spotify=!local;
-  const ranks=spotify && seed ? s.tracks.map(t=>rank(seed,t)) : undefined;
+  // A new session or pass can take a different route. Replanning, resuming
+  // and filling another page must not roll the dice again for the same anchor.
+  const reference=explore ? rejected : anchor;
+  const seed=s.shuffle || (reference && [s.id,s.pass_number,explore?'skip':'play',
+    reference.spotify_uri ?? reference.id].join('|'));
+  const prefix=seed ? hash(seed+'|') : undefined;
+  const ranks=prefix===undefined ? undefined : s.tracks.map(t=>rank(prefix,t));
   const artists=spotify && anchor && !s.shuffle ? s.tracks.map(credits) : undefined;
   const shares=(a:Track,b:Track)=>artists?.[a.id-1].some(name=>artists[b.id-1].includes(name));
   const tied = !s.tracks.some(t=>mask(t) || t.label || t.ambiences?.length);
@@ -284,10 +359,11 @@ function fill(s:Session, reset=true, explicitDislike=false) {
     if (anchor && anchorActive && last && last !== anchor)
       cost = 0.75*cost+0.25*edge(anchor,t);
     if (spotify && anchor && last) {
-      // Fall back to shared performers when the anchor has no comparable measurements.
-      if (anchorActive && !(mask(anchor)&mask(t)) && shares(anchor,t)) cost-=0.15;
+      // Genre context alone must not deprive one collaboration of the artist
+      // fallback while another wins solely because its genre is missing.
+      if (anchorActive && !(measurementMask(anchor)&measurementMask(t)) && shares(anchor,t))
+        cost-=anchor.genreContext ? 0.025 : 0.15;
       if (last!==anchor && shares(last,t)) cost+=0.16;
-      if (t.spotify_uri===last.spotify_uri) cost+=1;
     }
     if (rejected) cost += (explicitDislike ? 1.2 : Math.min(1.2,0.1+0.55*((s.skips ?? 1)-1)))*(1-edge(rejected,t));
     if (local && last) {
@@ -299,18 +375,14 @@ function fill(s:Session, reset=true, explicitDislike=false) {
   };
   const tie = (t:Track) => ranks?.[t.id-1] ?? (t.id-1-offset%s.tracks.length+s.tracks.length)%s.tracks.length;
   while (remaining.length && s.upcoming.length<8) {
-    let best=0, low=Infinity, alternate=-1, alternateLow=Infinity;
-    const recent=[...s.history.map(e=>e.id),...(s.current_id ? [s.current_id] : []),...s.manual_queue,...s.upcoming]
-      .slice(-8).map(at).filter((t):t is Track=>!!t);
+    let best=0, low=Infinity;
     remaining.forEach((t,i) => {
-      const value = score(t);
+      // Only near matches can trade places. Keep explicit shuffle and the
+      // first track of an unanchored playlist under their own ordering rules.
+      const variation=ranks && !s.shuffle ? 0.05*ranks[t.id-1]/2**32 : 0;
+      const value = score(t)+variation;
       if (value<low || (value === low && tie(t)<tie(remaining[best]))) {low=value;best=i;}
-      const repeated=recent.some(r=>r.spotify_uri && r.spotify_uri===t.spotify_uri ||
-        r.recording_id && r.recording_id===t.recording_id);
-      if (!repeated && (value<alternateLow || (value===alternateLow &&
-        (alternate<0 || tie(t)<tie(remaining[alternate]))))) {alternateLow=value;alternate=i;}
     });
-    if (alternate>=0 && alternateLow<=low+0.1) best=alternate;
     last = remaining.splice(best,1)[0];
     s.upcoming.push(last.id);
   }
@@ -341,7 +413,7 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
     s.anchor=s.current_id;
     s.skips=0; s.rejected=undefined;
   } else if (kind === 'play' || kind === 'queue') {
-    if (kind==='play' && id && s.tracks[id-1]?.spotify_uri) s.history=s.history.filter(h=>h.id!==id);
+    if (kind==='play' && id) s.history=s.history.filter(h=>h.id!==id);
     if (id && (!s.tracks[id-1] || s.current_id === id || s.history.some(h=>h.id===id)))
       throw new Error('Esta pista ya pasó.');
     if (kind === 'queue') {
@@ -351,7 +423,7 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
         if (s.current_id) s.history.push({id:s.current_id,action:'redirected'});
         s.manual_queue = s.manual_queue.filter(i => i !== id);
         s.current_id = id;
-        s.direction = 'seguir';
+        if (old.current_id || old.history.length) s.direction = 'seguir';
       } else { fill(s,false); advance(); }
       s.anchor = s.current_id ?? undefined;
       s.skips = 0; s.rejected = undefined;
@@ -362,13 +434,21 @@ export function apply(old:Session, kind:string, data:Record<string,unknown>):Ses
     s.skips = kind === 'skip' ? (s.skips ?? 0)+1 : 0;
     if (kind==='skip') { s.rejected=id; fill(s,true,data.rating==='dislike'); }
     else if (s.rejected) { s.rejected=undefined; fill(s); }
+    else if (!s.manual_queue.length && !s.upcoming.length) fill(s);
     advance(); fill(s,false);
     return s;
+  } else if (kind === 'language') {
+    const lang=data.language;
+    if (lang!==undefined && (typeof lang!=='string' || !/^[a-z]{2}$/.test(lang)))
+      throw new Error('Idioma no válido.');
+    s.language=lang;
+    if (!s.current_id && !s.manual_queue.length) return {...s,upcoming:[]};
   } else if (kind === 'direction') {
     s.shuffle=undefined;
     s.direction = String(data.direction);
     s.rejected = undefined;
     s.skips = 0;
+    if (!s.current_id && !s.manual_queue.length) return {...s,upcoming:[]};
   } else if (kind === 'ambience' || kind === 'label') {
     const names = (data.ambiences as string[] ?? []).map(x=>x.toLowerCase());
     if (names.length>12 || names.some(x=>x.length>50)) throw new Error('Usa hasta 12 ambientes de 50 caracteres.');

@@ -208,11 +208,8 @@ function adjustment(a, b) {
     (recordingGap ? '+ (recentRecordings.has(recordingKey(t)) ? 2 : 0) ' : '') +
     '- 0.25*Math.max(0,sign*(energy(t) ?? 0));');
   if (recordingGap) {
-    // An explicit experimental window replaces the default soft eight-position
-    // spacing. Applying both would silently turn the one-position trial into eight.
-    const spacing = 'if (alternate>=0 && alternateLow<=low+0.1) best=alternate;';
-    assert.equal(source.split(spacing).length, 2, 'Check the default spacing rule.');
-    experimental = experimental.replace(spacing, '');
+    // The planner already excludes repeated URIs and ISRCs for the whole
+    // pass. Test extra spacing only for linked recordings with distinct codes.
     const score = 'const score = (t:Track) => {';
     const loop = 'while (remaining.length && s.upcoming.length<8) {';
     assert.equal(source.split(score).length, 2, 'Check the pilot scoring scope against the planner.');
@@ -403,9 +400,14 @@ async function main() {
     assert.deepEqual([...creditsOnly.instruments], [['piano', 0.65], ['cello', 0.65]]);
     assert.equal(creditsOnly.genre.size, 0);
     assert.equal(creditsOnly.vocals.size, 0);
-    const versions = tracks.map((t, i) => ({
-      ...t, research: signals(input[i === 2 ? 1 : 0])
-    }));
+    assert.deepEqual(queueFor(engine, tracks, 1).map(t=>t.id), [1,3]);
+    const crossCode = 'USTST2500030';
+    const links = recordingLinks([{source: 'https://example.org/recording', isrcs: [isrc, crossCode]}]);
+    const versions = tracks.map((t, i) => {
+      const recording_id = i === 1 ? crossCode : t.recording_id;
+      return {...t, recording_id, linked_recording: links.get(recording_id),
+        research: signals(input[i === 2 ? 1 : 0])};
+    });
     assert.equal(queueFor(unrestricted, versions, 1)[1].id, 2);
     const extended = [...versions, ...Array.from({length: 7}, (_, i) => ({
       ...versions[2],
@@ -428,8 +430,6 @@ async function main() {
       assert.equal(resumed.upcoming[0] === 2, gap === 1,
         'A recently finished recording is considered even when the current track differs.');
     }
-    const crossCode = 'USTST2500030';
-    const links = recordingLinks([{source: 'https://example.org/recording', isrcs: [isrc, crossCode]}]);
     const sharedSource = 'https://example.org/two-recordings';
     const separate = recordingLinks([
       {source: sharedSource, isrcs: [isrc, crossCode]},
@@ -440,10 +440,7 @@ async function main() {
       {source: sharedSource, isrcs: [isrc, crossCode]},
       {source: sharedSource, isrcs: [isrc, 'USTST2500041']},
     ]), /Conflicting recording links/);
-    const linkedTracks = extended.map((t) => {
-      const recording_id = t.id === 2 ? crossCode : t.recording_id;
-      return {...t, recording_id, linked_recording: links.get(recording_id)};
-    });
+    const linkedTracks = extended;
     const safeguarded = await candidateEngine(1, 8);
     const unlinked = linkedTracks.map((t) => ({...t, linked_recording: undefined}));
     assert.ok(queueFor(safeguarded, unlinked, 1).some((t) => t.id === 2));

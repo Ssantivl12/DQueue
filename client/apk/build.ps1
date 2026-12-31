@@ -29,6 +29,9 @@ try {
         npm.cmd --prefix .. run build:web
     }
     Copy-Item -Recurse -LiteralPath ..\dist -Destination "$work\assets"
+    if (!(Test-Path -LiteralPath "$work\assets\assets\languages-20261210.bin")) {
+        throw 'Falta el índice de idiomas. Ejecuta python -m scripts.build_languages --extract-missing y recompila la web.'
+    }
     $catalog = Join-Path $out 'catalog-va.bin'
     if (!(Test-Path $catalog)) {
         Push-Location ..\..

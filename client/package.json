@@ -23,6 +23,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "build:web": "expo export --platform web",
+    "postbuild:web": "node ../scripts/package_languages.cjs",
     "typecheck": "tsc --noEmit"
   },
   "private": true

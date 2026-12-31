@@ -21,6 +21,7 @@ import {webPlayer,type Clock} from './webPlayer';
 import {WebTransport,Timeline,type Repeat} from './webTransport';
 
 export type Track = {
+  language?:string;
   genreContext?:engine.GenreContext;
   art?:string;album?:string;
   link?:'missing'|'unavailable'|'unknown'|'labeled'|'features';
@@ -32,6 +33,7 @@ export type Track = {
 };
 export type Playlist = { title: string; tracks: Omit<Track, 'id'>[]; unavailable?: number };
 export type Session = {
+  language?:string;
   web?:boolean;shuffle?:string;
   queueKey?:shared.QueueKey;
   anchor?:number; rejected?:number; skips?:number; automatic?:number; reviews?:PassReview[];
@@ -55,6 +57,11 @@ const ink = '#f8f8ff', muted = '#b4bfd7', quiet = '#95abca', line = '#233050';
 const accent = '#ff8149', aqua='#5ae4fa', surface = '#090918', raised = '#131c36';
 const cover = require('./assets/contours.webp');
 type Icon = React.ComponentProps<typeof Feather>['name'];
+const energyModes = {
+  seguir: {label:'Seguir', icon:'music', color:ink, background:raised, next:'calma'},
+  calma: {label:'Calma', icon:'feather', color:aqua, background:'#103444', next:'energia'},
+  energia: {label:'Energía', icon:'zap', color:accent, background:'#402232', next:'seguir'},
+} as const;
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(API + path, {
@@ -90,6 +97,48 @@ function panelButton(label:string,onPress:()=>void,options:Parameters<typeof but
 
 function playerButton(label:string,onPress:()=>void,options:Parameters<typeof button>[2]={}) {
   return button(label,onPress,{...options,player:inApk});
+}
+
+const names=typeof Intl.DisplayNames==='function' ? new Intl.DisplayNames(['es'],{type:'language'}) : undefined;
+function languageName(code:string) {
+  const name=names?.of(code) ?? ({es:'Español',en:'Inglés'} as Record<string,string>)[code] ?? code.toUpperCase();
+  return name.charAt(0).toUpperCase()+name.slice(1);
+}
+
+function LanguageSheet({session,close,choose}:{session:Session;close:()=>void;choose:(code?:string)=>void}) {
+  const [ready,setReady]=useState(false);
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    engine.loadLanguages().then(()=>setReady(true)).catch(e=>setError(e.message));
+  },[]);
+  const options=useMemo(()=>{
+    const counts=new Map<string,number>();
+    if (ready) for (const t of session.tracks) {
+      const code=engine.trackLanguage(t);
+      if (code) counts.set(code,(counts.get(code) ?? 0)+1);
+    }
+    return [...counts].sort((a,b)=>b[1]-a[1]);
+  },[ready,session.tracks]);
+  const known=options.reduce((n,[,count])=>n+count,0);
+  return <Modal transparent animationType="fade" onRequestClose={close}>
+    <View style={s.shade}><View style={s.sheet}>
+      <View style={s.titleRow}>
+        <Text accessibilityRole="header" style={[s.h2,s.flex]}>Idioma de las canciones</Text>
+        {panelButton('Cerrar',close,{icon:'x',iconOnly:true})}
+      </View>
+      <ScrollView contentContainerStyle={s.sheetBody}>
+        <Text style={s.hint}>Solo para esta cola. Tus elecciones manuales tienen prioridad.</Text>
+        {panelButton('Todos los idiomas',()=>choose(),{active:!session.language})}
+        {error ? <Text style={s.hint}>{error}</Text> : !ready ?
+          <ActivityIndicator color={accent} accessibilityLabel="Consultando idiomas"/> : <>
+          <Text style={s.hint}>{known} de {session.tracks.length} pistas con idioma de la letra según MusicBrainz. Al filtrar se omiten las demás.</Text>
+          {options.map(([code,count])=><View key={code}>
+            {panelButton(languageName(code)+' · '+count,()=>choose(code),{active:session.language===code,label:languageName(code)})}
+          </View>)}
+        </>}
+      </ScrollView>
+    </View></View>
+  </Modal>;
 }
 
 function Details({title,text}:{title:string;text:string}) {
@@ -253,9 +302,10 @@ function CoveragePanel({busy,run,research}:{research:string;busy:boolean;run:(ta
   </>;
 }
 
+export type SongFit = 'like'|'dislike';
 export type PassReview = {
   pass_number: number; satisfaction: number; effort: number; corrections: number | null;
-  automatic: number; corrections_per_ten: number | null;
+  automatic: number; corrections_per_ten: number | null; comment?:string;
 };
 type Summary = {
   current: {pass_number:number; selections:number; automatic:number; completed:number; streak:number; longestStreak:number; skipped:number; redirected:number};
@@ -264,6 +314,44 @@ type Summary = {
     with_energy_estimate:number; comparable_pairs:number; possible_pairs:number};
 };
 
+function useSongFits(session:Session) {
+  const [fits,setFits]=useState<Record<number,SongFit>>();
+  const [saving,setSaving]=useState(false);
+  const [fitError,setFitError]=useState('');
+  useEffect(()=>{
+    let active=true;
+    phone.songFits(session).then(value=>{if (active) setFits(value);})
+      .catch(e=>{if (active) setFitError(e.message);});
+    return ()=>{active=false;};
+  },[session.id,session.pass_number]);
+  async function mark(track:number, value:SongFit) {
+    if (!fits || saving) return;
+    setSaving(true);
+    setFitError('');
+    const next=fits[track]===value ? null : value;
+    try {
+      await phone.saveSongFit(session,track,next);
+      setFits(old=>{const updated={...old}; if (next) updated[track]=next; else delete updated[track]; return updated;});
+    } catch (e) {setFitError(e instanceof Error ? e.message : 'No se pudo guardar.');}
+    finally {setSaving(false);}
+  }
+  return {fits,saving,fitError,mark};
+}
+
+function WebRatings({session,compact,busy,open}:{session:Session;compact:boolean;busy:boolean;open:()=>void}) {
+  const {fits,saving,fitError,mark}=useSongFits(session);
+  const id=session.current_id;
+  const disabled=busy || saving || !fits || !id;
+  return <View style={[s.footerOptions,{justifyContent:'center'}]}>
+    {button('Encajó',()=>id && void mark(id,'like'),{icon:compact?undefined:'thumbs-up',
+      active:!!id && fits?.[id]==='like',disabled})}
+    {button('No encajó',()=>id && void mark(id,'dislike'),{icon:compact?undefined:'thumbs-down',
+      active:!!id && fits?.[id]==='dislike',disabled})}
+    {button('Valorar sesión',open,{icon:compact?undefined:'bar-chart-2',disabled:busy || saving})}
+    {!!fitError && <Text accessibilityRole="alert" style={s.error}>{fitError}</Text>}
+  </View>;
+}
+
 function SessionSheet({session, close, saved}: {
   session: Session; close: () => void; saved: (next?:Session) => void;
 }) {
@@ -271,8 +359,11 @@ function SessionSheet({session, close, saved}: {
   const [satisfaction,setSatisfaction] = useState(0);
   const [effort,setEffort] = useState(0);
   const [corrections,setCorrections] = useState('');
-  const [historyLimit,setHistoryLimit]=useState(10);
-  const [busy,setBusy] = useState(false);
+  const [comment,setComment] = useState('');
+  const [historyLimit,setHistoryLimit]=useState(2);
+  const {fits,saving,fitError,mark}=useSongFits(session);
+  const [savingReview,setSavingReview] = useState(false);
+  const busy=savingReview || saving;
   const [error,setError] = useState('');
   const initialized = useRef(false);
   useEffect(() => {
@@ -289,6 +380,7 @@ function SessionSheet({session, close, saved}: {
         setSatisfaction(last.satisfaction);
         setEffort(last.effort);
         setCorrections(last.corrections?.toString() ?? '');
+        setComment(last.comment ?? '');
       }
       initialized.current = true;
     }).catch(e => { if (active) setError(e.message); });
@@ -296,21 +388,33 @@ function SessionSheet({session, close, saved}: {
   }, [session.id,session.pass_number,session.revision]);
 
   async function save() {
-    setBusy(true);
+    setSavingReview(true);
     try {
       const automatic = session.automatic ?? 0;
       const review = {pass_number:session.pass_number,satisfaction,effort,automatic,
         corrections:corrections === '' ? null : Number(corrections),
-        corrections_per_ten:corrections && automatic ? Math.round(Number(corrections)*100/automatic)/10 : null};
+        corrections_per_ten:corrections && automatic ? Math.round(Number(corrections)*100/automatic)/10 : null,
+        comment:comment.trim() || (session.reviews?.find(r=>r.pass_number===session.pass_number)?.comment ? '' : undefined)};
       const next = {...session,revision:session.revision+1,
         reviews:[...(session.reviews ?? []).filter(r=>r.pass_number!==session.pass_number),review]};
       await phone.save(next,'review',undefined,undefined,review);
       saved(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo guardar.');
-    } finally { setBusy(false); }
+    } finally { setSavingReview(false); }
   }
 
+  function fitRow(id:number, label:string) {
+    const track=session.tracks[id-1];
+    if (!track) return null;
+    return <View key={id} style={{gap:6}}>
+      <Text style={s.secondary}>{track.title} · {track.artist} · {label}</Text>
+      <View style={s.footerOptions}>
+        {panelButton('Encajó',()=>void mark(id,'like'),{active:fits?.[id]==='like',disabled:busy || !fits,label:`Encajó · ${track.title}`})}
+        {panelButton('No encajó',()=>void mark(id,'dislike'),{active:fits?.[id]==='dislike',disabled:busy || !fits,label:`No encajó · ${track.title}`})}
+      </View>
+    </View>;
+  }
   function scale(name:string, hint:string, value:number, change:(n:number) => void) {
     return <View style={{gap:6}}>
       <Text style={s.trackTitle}>{name}</Text>
@@ -331,11 +435,22 @@ function SessionSheet({session, close, saved}: {
           {panelButton('Cerrar', close, {icon:'x',iconOnly:true,disabled:busy})}
         </View>
         <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
-          {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
+          {error || fitError ? <Text accessibilityRole="alert" style={s.error}>{error || fitError}</Text> : null}
           {!summary && !error && <ActivityIndicator color={accent}/>}
+          {stats?.selections===0 && <Text style={s.secondary}>Elige una canción para valorar su encaje y tu sesión.</Text>}
           {stats && stats.selections > 0 && <>
             <Text style={s.secondary}>{stats.completed} completadas · Racha actual {stats.streak} · Mejor racha {stats.longestStreak}</Text>
             <Text style={s.secondary}>{stats.automatic} selecciones automáticas · {stats.skipped} saltos · {stats.redirected} cambios de pista</Text>
+            <Text style={s.trackTitle}>¿Cómo encajó cada canción?</Text>
+            <Text style={s.hint}>Se guarda al tocar. Toca de nuevo para quitar la marca sin cambiar la cola.</Text>
+            {session.current_id != null && fitRow(session.current_id,'Actual')}
+            {session.history.slice(-historyLimit).reverse().map(({id,action})=>{
+              const label=action==='finished'?'Completada':action==='skipped'?'Saltada':
+                action==='redirected'?'Cambio manual':'Final sin confirmar';
+              return fitRow(id,label);
+            })}
+            {historyLimit<session.history.length &&
+              panelButton('Ver más canciones',()=>setHistoryLimit(n=>n+20))}
             {scale('Satisfacción','1 Muy baja · 5 Muy alta',satisfaction,setSatisfaction)}
             {scale('Esfuerzo','1 Muy poco · 5 Mucho',effort,setEffort)}
             {stats.automatic > 0 && <>
@@ -347,20 +462,14 @@ function SessionSheet({session, close, saved}: {
                 onChangeText={text => {if (/^\d*$/.test(text)) setCorrections(text);}}/>
               {invalid && <Text style={s.hint}>Máximo {stats.automatic} correcciones.</Text>}
             </>}
+            <Text style={s.trackTitle}>Comentario opcional</Text>
+            <Text style={s.hint}>Cuenta qué ocurrió durante esta escucha. Es un comentario para revisar más adelante. No cambia la cola.</Text>
+            <TextInput accessibilityLabel="Comentario" style={s.input} multiline maxLength={2000}
+              placeholder="¿Qué funcionó o falló?" placeholderTextColor={muted}
+              value={comment} editable={!busy} onChangeText={setComment}/>
             {panelButton('Guardar valoración', () => void save(),
               {primary:true,disabled:busy || !effort || !satisfaction || invalid})}
             <Text style={s.hint}>Puedes editar tu valoración hasta la próxima pasada.</Text>
-            {session.history.length>0 && <>
-              <Text style={s.trackTitle}>Historial de esta pasada</Text>
-              {session.history.slice(-historyLimit).reverse().map(({id,action})=>{
-                const track=session.tracks[id-1];
-                const label=action==='finished'?'Completada':action==='skipped'?'Saltada':
-                  action==='redirected'?'Cambio manual':'Final sin confirmar';
-                return <Text key={id} style={s.secondary}>{track.title} · {track.artist} · {label}</Text>;
-              })}
-              {historyLimit<session.history.length &&
-                panelButton('Ver más canciones',()=>setHistoryLimit(n=>n+20))}
-            </>}
           </>}
           {summary && summary.reviews.length > 0 && <>
             <Text style={s.trackTitle}>Últimas valoraciones</Text>
@@ -500,6 +609,7 @@ export default function App() {
   },[account,shelfLists]);
   const [showQueue, setShowQueue] = useState(false);
   const [showGraph, setShowGraph] = useState(false);
+  const [showLanguages,setShowLanguages]=useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [reviewOffer,setReviewOffer]=useState<string>();
@@ -717,6 +827,7 @@ export default function App() {
     if (changes) {setChanges(undefined);return true;}
     if (editingArt) {setEditingArt(undefined);return true;}
     if (drawer) {setDrawer(false);return true;}
+    if (showLanguages) {setShowLanguages(false);return true;}
     if (showGraph) {setShowGraph(false);return true;}
     if (showSummary) {setShowSummary(false);return true;}
     if (busy) return true;
@@ -757,7 +868,7 @@ export default function App() {
     });
   }
   const canPull=!!account && (panel==='phone' || panel==='spotify' || panel==='coverage' || (!panel && !showQueue));
-  const pull=usePhoneNavigation(refresh,goBack,!canPull || busy || showGraph || showSummary || drawer || !!editingArt || !!changes);
+  const pull=usePhoneNavigation(refresh,goBack,!canPull || busy || showGraph || showLanguages || showSummary || drawer || !!editingArt || !!changes);
 
   useEffect(()=>{
     if (!drawer) return;
@@ -907,10 +1018,13 @@ export default function App() {
     if (!session?.queueKey || (session.id!==incoming.id && !session.revision) ||
         session.queueKey.order!==incoming.order ||
         session.queueKey.source!==incoming.source || session.tracks.length!==incoming.size) return;
-    const next=shared.restore(session,incoming);
     if (hosted) playingQueue.current=undefined;
     if (inApk) releasePhone();
-    persist(next);
+    if (incoming.language) void run(async()=>{
+      await engine.loadLanguages();
+      if (account?.owner===mobile.identity()?.owner) persist(shared.restore(session,incoming));
+    });
+    else persist(shared.restore(session,incoming));
   },[incoming,busy]);
   const queue = session ? [...session.manual_queue, ...session.upcoming].flatMap(id => {
     const track = byId.get(id);
@@ -923,7 +1037,7 @@ export default function App() {
     const labeled=tracks.filter(t=>t.link==='labeled').length;
     return {labeled, pending:tracks.length-labeled, unavailable:tracks.some(t=>t.link==='unavailable')};
   },[session?.tracks,selectedSpotify]);
-  const available = session ? session.tracks.length - session.history.length : 0;
+  const available=useMemo(()=>session ? engine.availableCount(session) : 0,[session]);
   const complete = Boolean(session?.history.length && !current && available === 0);
   const coverage = session?.tracks.filter(t => t.tags.length || t.tempo != null ||
     t.loudness != null || t.ab_loudness != null || t.onset_rate != null || t.styles?.length).length ?? 0;
@@ -998,13 +1112,14 @@ export default function App() {
     }
   }
 
-  async function sendSelection(state:Session,kind:string,target?:number,previous?:number|null,rating?:string) {
+  async function sendSelection(state:Session,kind:string,target?:number,previous?:number|null,hasControl=false) {
     const track=state.tracks[state.current_id!-1];
     return attempted(state,kind,target,previous,{},async result=>{
-      await link.current?.claim();
+      // A transition has already checked this device in the finish operation.
+      if (!hasControl) await link.current?.claim();
       await playSelection(track,state);
       result(state,'sent');
-    },rating);
+    });
   }
 
   async function playSelection(track: Track, state: Session,skip=false) {
@@ -1060,7 +1175,7 @@ export default function App() {
             ? skipTiming(Math.round(status.currentTime*1000),Math.round(status.duration*1000)) : undefined
       } : undefined;
       let next = engine.apply(source,kind,data);
-      if (kind==='restart' && playNext) next=engine.apply(next,'play',{id:source.history[0]?.id ?? source.current_id});
+      if (kind==='restart' && playNext) next=engine.apply(next,'play',next.language?{}:{id:source.history[0]?.id ?? source.current_id});
       if (!inApk && kind==='restart' && !playNext && playingQueue.current?.id===source.id) {
         await tab.current?.pause();
         playingQueue.current=undefined;
@@ -1081,8 +1196,12 @@ export default function App() {
       if (source.id===session?.id) persist(next);
       if (!remote && kind==='finish') offerReview(next);
       if (remote) link.current?.publish(next);
-      if (kind === 'direction' && next.direction_supported === false) {
-        setNotice('No quedan pistas automáticas con datos que indiquen esa intensidad.');
+      if (kind==='language') {
+        setNotice(next.language && !next.upcoming.length && next.current_id ?
+          'Sin más sugerencias en ese idioma. Puedes elegir Todos los idiomas para continuar.' : '');
+      } else if (kind === 'direction' && next.direction_supported === false) {
+        setNotice(next.upcoming.length ? 'Se acabó esa intensidad. La cola seguirá con lo más cercano.' :
+          'No quedan más canciones distintas para esta pasada.');
       } else if (kind === 'restart' || (!inApk && (kind==='direction' || kind==='play' || kind==='shuffle'))) setNotice('');
       if (kind === 'label') setNotice('Intensidad actualizada para la cola automática.');
       if (kind === 'ambience') setNotice('Ambientes actualizados para la cola automática.');
@@ -1193,7 +1312,8 @@ export default function App() {
     if (active.tracks[active.current_id-1]?.spotify_uri!==clock.uri) return;
     const delay=Math.max(0,clock.at+clock.duration-clock.position-performance.now()-5000);
     const timer=setTimeout(()=>{
-      if (lock.current || playingQueue.current!==active) return;
+      if (lock.current || playingQueue.current!==active ||
+          performance.now()>=clock.at+clock.duration-clock.position) return;
       const next=engine.apply(active,'finish',{id:active.current_id});
       const uri=next.current_id && next.tracks[next.current_id-1]?.spotify_uri;
       if (!uri || uri===clock.uri) return;
@@ -1225,21 +1345,25 @@ export default function App() {
         return next;
       });
       if (repeat==='one') {
-        await sendSelection(next,'replay',finished,finished);
+        await sendSelection(next,'replay',finished,finished,true);
       } else if (next.current_id) {
         const track=next.tracks[next.current_id-1];
-        if (track.spotify_uri!==ended.advancedTo) await sendSelection(next,'play',track.id,finished);
+        if (track.spotify_uri!==ended.advancedTo) await sendSelection(next,'play',track.id,finished,true);
       } else if (repeat==='all') {
-        const restarted=engine.apply(engine.apply(next,'restart',{}),'play',{id:next.history[0].id});
-        await sendSelection(restarted,'play',restarted.current_id ?? undefined,finished);
+        const restarted=engine.apply(engine.apply(next,'restart',{}),'play',next.language?{}:{id:next.history[0].id});
+        if (!restarted.current_id) {
+          if (ended.advancedTo) await tab.current?.pause();
+          return;
+        }
+        await sendSelection(restarted,'play',restarted.current_id ?? undefined,finished,true);
         if (session?.id===active.id) persist(restarted);
         link.current?.publish(restarted);
-      }
+      } else if (ended.advancedTo) await tab.current?.pause();
     });
   },[ended,busy,blocked,incoming,session,connection,repeat]);
 
   useEffect(()=>{
-    if (inApk || !session || busy || showGraph) return;
+    if (inApk || !session || busy || showGraph || showLanguages || showSummary) return;
     function shortcut(event:KeyboardEvent) {
       if (event.code!=='Space' || event.altKey || event.ctrlKey || event.metaKey ||
         event.defaultPrevented || (event.target instanceof Element &&
@@ -1249,7 +1373,7 @@ export default function App() {
     }
     window.addEventListener('keydown',shortcut);
     return ()=>window.removeEventListener('keydown',shortcut);
-  },[session,panel,busy,showGraph,webPlaying]);
+  },[session,panel,busy,showGraph,showLanguages,showSummary,webPlaying]);
 
   const transport=playingQueue.current ?? session;
   const song=transport?.current_id ? transport.tracks[transport.current_id-1] : undefined;
@@ -1399,6 +1523,10 @@ export default function App() {
           !next.tracks[selected.track-1] || selected.manual.some(id=>!next.tracks[id-1]))
         throw new Error('La playlist cambió. Vuelve a elegir la canción desde el teléfono.');
       next.manual_queue=selected.manual;
+      if (selected.language) {
+        await engine.loadLanguages();
+        next.language=selected.language;
+      }
       next=engine.apply(next,'play',{id:selected.track});
       pendingSelection.current=next.id;
     }
@@ -1483,6 +1611,7 @@ export default function App() {
 
   async function resumeQueue() {
     const saved=inApk ? await phone.cached<Session>('active-queue') : undefined;
+    if (sharedQueue?.language || saved?.language) await engine.loadLanguages();
     if (sharedQueue && account && mobile.canSync()) {
       if (saved?.queueKey?.order===sharedQueue.order) {
         const [bytes,updates]=await Promise.all([engine.index(),phone.catalog()]);
@@ -1498,7 +1627,7 @@ export default function App() {
     if (!inApk) throw new Error('Revisa la conexión e inténtalo de nuevo.');
     if (!saved) {setSavedQueue(false);throw new Error('Abre la lista para volver a guardarla.');}
     const [bytes,updates]=await Promise.all([engine.index(),phone.catalog()]);
-    displaySession(engine.refreshTracks(saved,bytes,updates));
+    displaySession(engine.restorePlan(engine.refreshTracks(saved,bytes,updates)));
   }
 
   const playing=inApk ? current?.spotify_uri ? false
@@ -1528,6 +1657,20 @@ export default function App() {
     </View>;
   }
 
+  const controls=inApk ? session : transport;
+  const direction=controls?.direction;
+  const energy=energyModes[direction==='calma'||direction==='energia'?direction:'seguir'];
+  const languageButton=controls?.tracks[0]?.spotify_uri && playerButton(controls.language?languageName(controls.language):'Idioma',
+    ()=>setShowLanguages(true),{icon:compact?undefined:'globe',disabled:busy,active:!!controls.language,
+      label:controls.language?'Idioma · '+languageName(controls.language):'Idioma'});
+  function changeOption(kind:'direction'|'language',data:Record<string,unknown>) {
+    if (!controls) return;
+    if (!controls.current_id || (inApk && kind==='language')) {
+      const next=engine.apply(controls,kind,data);
+      persist(next);
+      void record(next,kind);
+    } else void act(kind,data,false,controls);
+  }
   const queuePanel = <View style={s.queuePanel}>
     <View style={s.titleRow}>
       <Text accessibilityRole="header" style={s.h2}>Cola</Text>
@@ -1700,6 +1843,7 @@ export default function App() {
         </View>
         <Image source={cover} style={[s.heroImage,compact && s.heroImageCompact,wide && {width:'48%'}]} resizeMode="cover" />
       </View>}
+      {inApk && !current && languageButton}
       {!wide && omittedLink}
       {linked?.unavailable && <Text style={s.hint}>No se pudo abrir el catálogo. Tu playlist sigue disponible.</Text>}
       {inApk && linked && linked.pending>0 && button(onlyUnlabeled ? 'Ver todas las pistas' : 'Ver pendientes de clasificación',
@@ -1934,7 +2078,7 @@ export default function App() {
           {icon:panel?'arrow-left':'layers',iconOnly:compact,disabled:busy})}
         {connection?.connected && button('Desconectar',()=>void run(disconnectWeb),{icon:'log-out',iconOnly:compact,disabled:busy})}
       </>}
-      {session && !panel && (!selectedSpotify || account) && button('Mi sesión', () => setShowSummary(true),
+      {inApk && session && !panel && (!selectedSpotify || account) && button('Mi sesión', () => setShowSummary(true),
         {icon:'bar-chart-2', iconOnly:compact, disabled:busy})}
       {inApk && (session || panel !== 'phone') && button(panel ? 'Volver' : 'Biblioteca', () => {
         if (panel === 'phone' && session) {setPanel(null);setMessage('');setNotice('');}
@@ -2002,7 +2146,8 @@ export default function App() {
           renderItem={({item}) => {
             const active = item.id === current?.id, done = passed.has(item.id);
             const queued = session?.manual_queue.includes(item.id);
-            const unavailable=busy || (inApk && done && !item.spotify_uri);
+            const itemLanguage=session?.language && engine.trackLanguage(item);
+            const unavailable=busy;
             return <View style={[s.row,wide && {borderBottomWidth:0,minHeight:60}, active && s.rowActive]}>
               <Pressable accessibilityRole="button" accessibilityLabel={`Reproducir ${item.title}`}
                 aria-current={active?'true':undefined} accessibilityState={{disabled:unavailable, selected:active}} disabled={unavailable}
@@ -2014,6 +2159,7 @@ export default function App() {
                 <View style={s.flex}>
                   <Text style={[s.trackTitle,active && s.activeText]} numberOfLines={1}>{item.title}</Text>
                   <Text style={s.secondary} numberOfLines={1}>{item.artist}
+                    {session?.language && (itemLanguage?' · '+languageName(itemLanguage):' · Sin idioma registrado')}
                     {done ? ' · Ya pasó' : ''}</Text>
                 {inApk && item.spotify_uri && <Text style={s.hint} numberOfLines={1}>
                     {item.link==='labeled' || item.genreContext ? engine.labelText(item) :
@@ -2041,9 +2187,8 @@ export default function App() {
         cover={song ? artwork(song,compact?36:50) : thumbnail(compact?36:50)}
         playing={tabPlaying && !!song} current={!!song} complete={complete} busy={busy} blocked={blocked}
         canNext={!!song && (hasNext || repeat==='all')} clock={clock?.uri===song?.spotify_uri ? clock : undefined}
-        duration={(song?.seconds ?? 0)*1000} level={volume} shuffle={!!transport.shuffle} repeat={repeat}
+        duration={(song?.seconds ?? 0)*1000} level={volume} repeat={repeat}
         seek={seek} play={toggleTransport} previous={previous} next={forward}
-        mix={()=>void act('shuffle',{},false,transport)}
         loop={()=>{
           const mode=repeat==='off'?'all':repeat==='all'?'one':'off';
           if (transport?.current_id) void attempted(transport,'repeat',transport.current_id,transport.current_id,
@@ -2083,15 +2228,25 @@ export default function App() {
         {!panel && !song.spotify_uri && <Timeline key={transport.id+'/'+song.id} clock={phoneTime}
           duration={(song.seconds ?? 0)*1000} busy={controlsDisabled} blocked={false} seek={seekPhone}/>}
       </>}
-      {current && !panel && (!inApk || session.id===transport?.id) && <View style={[s.footerOptions,
-        {justifyContent:inApk && selectedSpotify?'space-between':'center'}]}>
-        {!inApk && !compact && <Text style={s.deviceLabel}>Dirección</Text>}
-        {[['seguir','Seguir','Seguir'], ['calma','Más calma','Calma'], ['energia','Más energía','Energía']].map(([id,label,short]) =>
-          <View key={id}>{playerButton(inApk ? short : label,
-            () => void act('direction', {direction:id}),{label,active:!session?.shuffle && session?.direction===id, disabled:busy})}</View>)}
-        {playerButton('Similares', () => setShowGraph(true), {icon:inApk?undefined:'share-2',disabled:busy})}
+      {controls && (!inApk || (current && !panel && session.id===transport?.id)) && <View style={[s.footerOptions,
+        {justifyContent:inApk && selectedSpotify?'space-between':'center'},!inApk && compact && {flexDirection:'column',flexWrap:'nowrap',alignItems:'center'}]}>
+        <View style={[s.footerOptions,{justifyContent:inApk && selectedSpotify?'space-between':'center'},inApk && {flex:1}]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={'Dirección · '+energy.label}
+          accessibilityHint={'Cambiar a '+energyModes[energy.next].label}
+          disabled={busy} accessibilityState={{disabled:busy}}
+          onPress={()=>changeOption('direction',{direction:energy.next})}
+          style={({pressed})=>[s.button,inApk && s.playerButton,s.energyButton,
+            {backgroundColor:energy.background},pressed && s.pressed,busy && s.disabled]}>
+          <Feather name={energy.icon} size={20} color={energy.color} />
+          <Text style={[s.buttonLabel,{color:energy.color}]}>{energy.label}</Text>
+        </Pressable>
+        {languageButton}
+        {current && !panel && controls.id===session.id && playerButton('Similares', () => setShowGraph(true), {icon:inApk || compact?undefined:'share-2',disabled:busy})}
         {!selectedSpotify && playerButton('Valorar', () => setShowFeedback(!showFeedback),
           {active:showFeedback,icon:'message-circle',disabled:busy})}
+        </View>
+        {!inApk && !showSummary && <WebRatings key={controls.id+'/'+controls.pass_number}
+          session={controls} compact={compact} busy={busy} open={()=>setShowSummary(true)}/>}
       </View>}
       {current && !panel && !selectedSpotify && showFeedback && <View style={s.footerOptions}>
         {playerButton('Me gusta la pista', () => rate('song','like'), {disabled:busy})}
@@ -2099,15 +2254,21 @@ export default function App() {
         {playerButton('No encajó', () => rate('placement','dislike'), {disabled:busy || !session?.history.length})}
       </View>}
     </View>}
-    {session && reviewOffer===session.id+'/'+session.pass_number && !showSummary &&
+    {controls && showLanguages && <LanguageSheet session={controls} close={()=>setShowLanguages(false)}
+      choose={language=>{
+        setShowLanguages(false);
+        if (controls.language!==language) changeOption('language',{language});
+      }}/>}
+    {controls && reviewOffer===controls.id+'/'+controls.pass_number && !showSummary &&
       <View style={s.footerOptions}>
         {button('Valorar esta escucha',()=>{setReviewOffer(undefined);setShowSummary(true);})}
         {button('Ahora no',()=>setReviewOffer(undefined))}
       </View>}
-    {showSummary && session &&
-      <SessionSheet key={session.id + ':' + session.pass_number} session={session}
+    {showSummary && controls &&
+      <SessionSheet key={controls.id + ':' + controls.pass_number} session={controls}
         close={() => setShowSummary(false)} saved={(next) => {
-          if (next) persist(next);
+          if (next && playingQueue.current?.id===next.id && session?.id!==next.id) playingQueue.current=next;
+          else if (next) persist(next);
           setReviewOffer(undefined);
           setShowSummary(false);
           setNotice('Valoración de la pasada guardada.');
@@ -2226,7 +2387,7 @@ const s = StyleSheet.create({
   sheet:{width:'100%',maxWidth:464,maxHeight:'92%',padding:inApk?12:18,borderRadius:20,borderWidth:1,borderColor:line,backgroundColor:surface},
   sheetBody:{gap:12,paddingBottom:6},
   meter:{height:5,width:'23%',borderRadius:4,backgroundColor:line,overflow:'hidden'},
-  deviceLabel:{alignSelf:'center',color:accent,fontWeight:'700',fontSize:12},
+  energyButton:{minWidth:96,paddingHorizontal:7,gap:6},
   hint:{fontSize:13,color:muted,lineHeight:19},
   flex:{flex:1,minWidth:0},
   top:{paddingHorizontal:24,minHeight:64,paddingVertical:8,flexDirection:'row',alignItems:'center',gap:10,

@@ -68,7 +68,7 @@ def check(browser, api, apk):
     playlist_pages = []
     version = "C-v1"
     scanning = ""
-    available = 25
+    available = 26
     cors = {"Access-Control-Allow-Origin": "*"}
 
     def route_request(route):
@@ -92,7 +92,7 @@ def check(browser, api, apk):
             if url.path == "/version.json":
                 assert request.method == "GET" and "authorization" not in request.headers
                 return route.fulfill(
-                    json={"code": available, "version": "0.18.0" if available == 25 else "0.18.1"},
+                    json={"code": available, "version": "0.19.0" if available == 26 else "0.19.1"},
                     headers=cors,
                 )
             assert allowed.fullmatch(url.path), f"Android WebView blocks {url.path}"
@@ -404,12 +404,12 @@ def check(browser, api, apk):
     check_button(button("Buscar actualización"))
     button("Buscar actualización").click()
     expect(page.get_by_text("Tienes la última versión.")).to_be_visible()
-    available = 26
+    available = 27
     button("Buscar actualización").click()
     expect(button("Descargar actualización")).to_be_visible()
     button("DQueue, inicio").click()
     expect(page.locator("#phone-scroll")).to_have_js_property("scrollTop", 0)
-    available = 25
+    available = 26
 
     def deliver(query, cold=False):
         page.evaluate("query=>sessionStorage.setItem('pendingGrant',query)", query)
@@ -966,12 +966,19 @@ def check(browser, api, apk):
         return false;
     }""")
     check_local_actions(*before_reload, "resume")
+    # Recheck the bridge after reading IndexedDB. Restoring the position can
+    # change the media state between the initial play callback and this point.
+    before_pause = page.evaluate("window.localPlayer")
+    assert before_pause["playing"] and before_pause["title"] == "Tres", before_pause
     page.evaluate("window.dqueueMedia('pause',0)")
     expect(button("Reproducir").first).to_be_visible()
+    after_pause = page.evaluate("window.localPlayer")
+    assert not after_pause["playing"] and after_pause["title"] == "Tres", after_pause
     button("Biblioteca").click()
     navigate("Sincronización")
-    check_local_actions(*before_reload, "resume", "pause")
+    # The player can pause before the asynchronous event write commits.
     expect(page.get_by_text("7 eventos pendientes")).to_be_visible()
+    check_local_actions(*before_reload, "resume", "pause")
     assert not calls
 
     page.add_init_script("const nowDQ = Date.now; Date.now = () => nowDQ()+10*86400000;")
@@ -1068,7 +1075,8 @@ def check(browser, api, apk):
     page.context.set_offline(True)
     navigate("Archivos locales")
     button("Continuar").click()
-    button("Más calma").click()
+    button("Dirección · Seguir").click()
+    expect(button("Dirección · Calma")).to_be_visible()
     button("Biblioteca").click()
     navigate("Sincronización")
     expect(page.get_by_text("1 evento pendiente")).to_be_visible()

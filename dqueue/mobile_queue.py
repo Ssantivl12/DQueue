@@ -26,6 +26,7 @@ class Snapshot(Strict):
     upcoming: list[Index] = Field(max_length=8)
     past: list[Index] = Field(max_length=100_000)
     direction: Literal["seguir", "energia", "calma"]
+    language: str | None = Field(None, pattern=r"^[a-z]{2}$")
     anchor: Index | None = None
     rejected: Index | None = None
     skips: Counter = 0

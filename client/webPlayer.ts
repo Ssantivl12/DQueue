@@ -64,8 +64,27 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
   let queued:string|undefined;
   let confirmed=false, ownPlayback=false;
   let volume:number|undefined;
+  let endCheck:ReturnType<typeof setTimeout>|undefined;
+
+  // SDK callbacks can be delayed or missing. The clock only triggers a
+  // local state check; never advance on elapsed time alone.
+  function checkEnd(delay:number, retries=2) {
+    clearTimeout(endCheck);
+    const target=player, sample=last;
+    if (!target || !sample || !sample.duration) return;
+    endCheck=setTimeout(async()=>{
+      const active=()=>target===player && last===sample && confirmed && !closed;
+      if (!active()) return;
+      const state=await Promise.race([target.getCurrentState().catch(()=>null),
+        new Promise<null>(resolve=>setTimeout(()=>resolve(null),1000))]);
+      if (!active()) return;
+      if (state) changed(state);
+      else if (retries) checkEnd(1500,retries-1);
+    },delay);
+  }
 
   function reset(reason:string) {
+    clearTimeout(endCheck);
     rejectReady?.(new Error(reason));
     rejectReady=ready=undefined;
     const old=player;
@@ -87,15 +106,19 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
       progress();
       return;
     }
-    if (state.track_window.current_track?.uri!==expected || !expected) {
+    const uri=state.track_window.current_track?.uri;
+    const elapsed=last ? last.position+performance.now()-last.time : 0;
+    const nearEnd=!!last && last.duration>0 && elapsed>=last.duration-1500;
+    if (uri!==expected || !expected) {
       // Only a local SDK event can signal Spotify advancing outside our selection.
       // Never use its next_tracks as candidates or control another Connect device.
       if (!state.paused && ownPlayback && (confirmed || !expected)) {
-        const uri=state.track_window.current_track?.uri;
-        const advance=!!last && last.position+performance.now()-last.time>=last.duration-1500;
-        if (advance && uri && uri===queued) {
+        // A confirmed queued track may already be playing during the
+        // five-second handoff window. Do not pause it and lose the end.
+        if (last && uri && uri===queued && last.duration>0 && elapsed>=last.duration-5500) {
           queued=undefined;
           expected=uri;
+          last=undefined;
           changed(state);
           finished(uri,true);
           return;
@@ -105,18 +128,35 @@ export function webPlayer(token:()=>Promise<string>,start:(uri:string,device:str
         ownPlayback=confirmed=false;
         playing(false);
         progress();
-        void player?.pause().catch(()=>error(reconnect)).finally(()=>{if (advance && !closed && !expected) finished(undefined,true);});
+        void player?.pause().catch(()=>error(reconnect)).finally(()=>{if (nearEnd && !closed && !expected) finished(undefined,true);});
       }
       return;
     }
     confirmed=ownPlayback=true;
+    // A provider loop can rewind the same URI without ever reporting pause.
+    // Explicit seeks reset last before the SDK can emit their new position.
+    if (!state.paused && nearEnd && last && last.duration>5000 &&
+        state.position<Math.min(last.duration/2,10000) &&
+        state.position<=Math.max(1000,elapsed-last.duration+1500)) {
+      last=undefined;
+      expected='';
+      confirmed=ownPlayback=false;
+      progress();
+      playing(false);
+      void player?.pause().catch(()=>error(reconnect)).finally(()=>{
+        if (!closed && !expected) finished(undefined,true);
+      });
+      return;
+    }
     progress({uri:expected,position:state.position,duration:state.duration,paused:state.paused,at:performance.now()});
     if (!state.paused) {
       last={position:state.position,time:performance.now(),duration:state.duration};
+      checkEnd(Math.max(1000,state.duration-state.position+750));
       playing(true);
       return;
     }
     playing(false);
+    clearTimeout(endCheck);
     // Spotify can report the end at the duration or rewind a completed single track to zero.
     // Do not advance on a normal pause, an initial paused state or a duplicate end event.
     const end=last && state.duration>0 && (state.position>=state.duration ||

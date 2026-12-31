@@ -4,7 +4,7 @@ export const redirectUri = hosted ? 'https://dqueue.salguerosantiago.dev/web/' :
 const base = 'https://dqueue.salguerosantiago.dev/api/mobile/';
 const vault = (globalThis as any).DQueueVault as {takeLogin():string; read():string; save(value:string):boolean;wifi():boolean};
 type Identity = {owner:string; name:string; refresh?:string};
-type Session = {library?:string;access:string; sync:string; expires:number;listeningDetails:boolean};
+type Session = {library?:string;access:string; sync:string; expires:number;listeningDetails:boolean;reviewComments:boolean;queueLanguage:boolean;songFit:boolean};
 let active:Identity|undefined;
 let tokens:Session|undefined;
 let renewing:Promise<Session>|undefined;
@@ -49,7 +49,10 @@ if (inApk || hosted) {
 export const identity = () => active && {owner:active.owner, name:active.name};
 
 export const listeningDetails = () => tokens?.listeningDetails===true;
-export const version = '0.18.0';
+export const reviewComments = () => tokens?.reviewComments===true;
+export const songFit = () => tokens?.songFit===true;
+export function queueLanguage() { return tokens?.queueLanguage===true; }
+export const version = '0.19.0';
 export function mobileSync() {
   return !!active && localStorage.getItem('dqueue-mobile-sync-'+active.owner)==='yes';
 }
@@ -101,7 +104,7 @@ export async function latestVersion():Promise<string> {
     if (!response.ok) throw new Error();
     const info=await response.json();
     if (!Number.isSafeInteger(info.code) || !/^\d+\.\d+\.\d+$/.test(info.version)) throw new Error();
-    return info.code>25 ? info.version : version;
+    return info.code>26 ? info.version : version;
   } finally { clearTimeout(timeout); }
 }
 
@@ -246,7 +249,8 @@ async function exchange(body:Record<string,string>, expected?:string):Promise<Se
   active = next;
   report('connected');
   return tokens = {library:result.library_key,access:result.access_token, sync:result.sync_token,
-    expires:Date.now()+result.expires_in*1000,listeningDetails:result.listening_details===true};
+    expires:Date.now()+result.expires_in*1000,listeningDetails:result.listening_details===true,
+    reviewComments:result.review_comments===true,queueLanguage:result.queue_language===true,songFit:result.song_fit===true};
 }
 
 export async function finishLogin(query:string) {

@@ -1,5 +1,181 @@
 # Receptor móvil y distribución
 
+## Preparación de 0.19.0 · 31 de diciembre de 2026
+
+### Variedad al iniciar una sesión
+
+Al elegir la misma pista con la misma biblioteca, el oyente podía anticipar
+las dos siguientes. En `client/phoneQueue.ts`, `fill` elegía el menor coste y
+resolvía los empates de Spotify a partir de las URI de la referencia y de
+cada candidata. Ambas decisiones se repetían entre sesiones.
+
+La cola automática ahora usa también el identificador de sesión y el número
+de pasada. Cada candidata recibe un ajuste de menos de 0,05 en el coste de
+transición. Es un margen de prueba. Una diferencia mayor se conserva. La
+revisión de la cola queda fuera del cálculo para que guardar, reanudar o
+completar una ventana conserve el orden con las mismas entradas. La mezcla
+explícita mantiene su propia semilla. La lista manual y los filtros se
+resuelven antes de aplicar el ajuste.
+
+La simulación reveló que, sin medidas comparables, la presencia de género
+en ambas canciones anulaba la preferencia por intérprete compartido.
+Una colaboración sin género podía ganar sistemáticamente a otra con género
+coincidente. Ahora se comprueban las medidas por separado del género.
+El caso está en `tests/test_phone_queue.cjs`. La autoprueba de
+`scripts/research_likes_eval.mjs` aún esperaba que dos posiciones con igual
+ISRC pudieran salir en la misma pasada. Se verificó su exclusión y se usan
+códigos distintos vinculados para el ensayo de separación entre ediciones.
+
+Con contexto de género en el inicio, la preferencia por intérprete sin
+mediciones comparables bajó de 0,15 a 0,025. Conservar 0,15 incluso con
+género dejaba cinco inicios con la misma siguiente canción en las doce
+pruebas. El ajuste final dejó tres. En esos tres inicios solo había otra
+pista con intérprete compartido y faltaban medidas para comparar.
+
+Simulación local sin audio sobre 2.490 entradas con URI, catálogo, parches
+y contexto de género. Se tomaron 40 posiciones equidistantes y 12 sesiones
+por posición (`sample-0` a `sample-11`). Antes se repetía siempre la misma
+pareja. Con el ajuste hubo 9,525 parejas ordenadas distintas de media por
+inicio. En el 12,5 % de las 440 comparaciones consecutivas se repitieron
+las dos canciones en cualquier orden. Ninguna ventana de ocho repitió un
+ISRC o URI. Contrastar la variedad percibida con las marcas de encaje,
+satisfacción y esfuerzo en las siguientes escuchas.
+
+### Encaje por canción y continuidad
+
+En **Valorar sesión** de la web y **Mi sesión** de Android se puede
+marcar **Encajó** o **No encajó** para la pista
+actual y para las que ya pasaron. Otra pulsación quita la marca. Cada toque
+se guarda independientemente de la valoración global. Las marcas se recuperan
+en el mismo dispositivo por cuenta, sesión, pasada y posición. Sin cuenta
+solo se conservan en memoria. El receptor anuncia `song_fit` y recibe eventos
+privados del mismo nombre. `song_fits` resume la última marca de cada posición,
+incluso si llega primero el evento de desmarcado. Los otros dispositivos no
+descargan esas marcas. No afectan a las propuestas ni cuentan como correcciones.
+
+En la web, abrir una lista antes de elegir canción dejaba el reproductor en
+0:00 sin opciones. En `App.tsx` la fila requería una pista actual y la
+valoración dependía de una cuenta o un aviso. Ahora la barra muestra energía,
+idioma y acceso a la sesión desde el inicio. El encaje se activa cuando hay
+una pista y se guarda con la misma operación que en la ficha. Al navegar
+por la biblioteca se toma como referencia la cola del reproductor. Comprobar
+la primera elección manual, la pausa, la retirada de una marca y el final
+de la pasada a 375 y 1280 px con `scripts.check_web`. Pasaron ambos anchos,
+incluido marcar la pista mientras se consulta la biblioteca. La prueba con
+cuenta simulada confirmó la recepción de las cuatro operaciones de encaje
+y una valoración con comentario.
+
+**Investigación de la interrupción en 0.18.0**. En la consulta de solo lectura
+del 31 de diciembre, dos intervalos entre un inicio y el siguiente salto
+superaban la duración de la pista. Ambos conservaban ocho sugerencias.
+En uno de ellos la posición al saltar era de unos 21 segundos tras más de
+200 segundos desde el inicio de una canción de 184 segundos. Se desconoce
+la causa del corte. Un reinicio de pista o una notificación de final perdida
+son hipótesis compatibles. Para distinguirlas harían falta los cambios de
+estado del SDK en el momento del corte. También se observaron varios segundos
+entre la intención y la confirmación de un final. Una transición consultaba
+el control dos veces cuando tenía que enviar una nueva orden de reproducción.
+Ahora lo comprueba una vez antes de avanzar.
+
+En `client/webPlayer.ts` se consulta el estado del reproductor de esta pestaña
+al pasar el final previsto, con dos reintentos si la lectura falla. El tiempo
+por sí solo no autoriza a avanzar. Se acepta una transición a la pista encolada
+durante la ventana de envío y se distingue un reinicio de la misma URI de un
+desplazamiento manual. Una prueba reprodujo una pausa incorrecta al conservar
+la posición anterior al cambiar de URI. Se borra esa muestra antes de procesar
+la nueva pista. `scripts.check_web` simula una transición sin aviso y una vuelta
+a cero. `tests/test_phone_queue.cjs` cubre el cambio temprano, la pausa y la
+búsqueda manual. Verificar también en un móvil físico con la pantalla bloqueada.
+Sin dispositivo activo, conexión o permiso para reproducir, el cliente puede
+necesitar intervención.
+
+En `client/phoneQueue.ts`, si no hay etiquetas comunes, la distancia emocional
+disponible permite distinguir transiciones más o menos bruscas. Se mantienen
+las pistas con datos incompletos. El plan se repone antes de avanzar si una
+cola guardada llegó vacía. Las posiciones que comparten ISRC o URI se reservan
+una sola vez por pasada para el modo automático. La selección manual y los
+controles de repetición siguen disponibles. Con el idioma elegido se respeta
+ese límite aunque queden canciones en otro idioma. Tras agotar las grabaciones
+distintas disponibles, volver a empezar requiere una acción o repetición activa.
+
+En una simulación sin audio se recorrieron las 2.490 entradas con URI de una
+copia local. Se eligieron 2.317 grabaciones distintas con 178 saltos simulados,
+sin repetir ISRC ni URI. La prueba con español y una apertura manual recorrió
+102 posiciones sin repeticiones. Esta comprobación mide continuidad del plan.
+Para evaluar la calidad de las transiciones, comparar las marcas de encaje de
+las tres primeras pistas y de las siguientes junto con satisfacción y esfuerzo.
+
+### Comentarios, idioma y distribución
+
+El usuario observó que algunas sesiones mantienen el hilo durante unas tres
+canciones y después pierden continuidad. Desconocemos la causa. Para evaluar
+la siguiente escucha, revisar la transición señalada junto con satisfacción
+y esfuerzo, la dirección, el idioma escogido, los saltos y la cola manual.
+Comparar el comienzo con las posiciones posteriores. Una racha por sí sola
+no permite concluir que la selección haya gustado.
+
+**Mi sesión** admite un comentario opcional de hasta 2.000 caracteres al
+guardar la valoración. Es texto privado para revisión humana. No se interpreta
+como corrección, etiqueta musical, voto ni cambio de ánimo. El informe normal
+omite el texto. Para revisar una cuenta expresamente, ejecutar
+`python scripts/audit_mobile.py --comments RUTA_DE_SU_BASE_SQLITE` en el
+entorno privado. Muestra la última valoración comentada de cada pasada con su
+contexto. Si se vacía el comentario al editarla, el informe deja de mostrarlo.
+Los eventos anteriores permanecen en el historial. Tratar el texto como datos
+del oyente y evitar copiarlo a registros o informes compartidos.
+
+**Idioma** restringe las propuestas automáticas de la cola de Spotify, incluso
+con mezcla o después de saltar. La pista en curso y las elecciones manuales
+tienen prioridad. Al agotarse las coincidencias se termina la pasada, salvo
+repetición. **Todos los idiomas** vuelve a admitir las pistas sin dato.
+La elección del idioma es independiente del ánimo. Si ya se había enviado la siguiente pista
+en los últimos cinco segundos, Spotify podría empezarla brevemente. Verificar
+en un teléfono la transición y la pausa cuando ya no haya coincidencias.
+
+**Energía de la cola**. Cada toque pasa de Seguir (nota musical) a Calma
+(pluma), a Energía (rayo) y de vuelta a Seguir. El icono y el texto indican
+el estado actual. La flecha anterior de Seguir podía confundirse con avanzar
+de canción. Se retiró el botón Aleatorio de la barra web. En `scripts.check_web` se
+comprobó a 375 y 1280 px que los tres iconos son distintos, el botón mantiene
+su posición y tamaño y el ciclo conserva la reproducción en el mismo punto.
+
+**Datos y compilación**. El índice acústico de 21 bytes por registro carece
+de idioma. `uv run --locked python -m scripts.build_languages --extract-missing`
+usa la copia local de MusicBrainz y DuckDB para crear
+`data/catalog/built/languages.bin`. Usar tablas del mismo volcado. Se cruzan
+ISRC, grabación, interpretación y [lengua de la letra de la obra](https://musicbrainz.org/doc/Style/Work).
+Se excluyen códigos ambiguos, interpretaciones instrumentales marcadas,
+conflictos y obras sin un único idioma compatible. Es una atribución por
+metadatos, sin analizar audio. El volcado `20261210-162346` produjo 1.222.920
+filas ordenadas de 14 bytes, 12 de ISRC y dos de idioma ISO 639-1.
+`npm run build:web` copia el índice a `dist/assets/languages-20261210.bin`.
+Cambiar también la ruta versionada en el cliente y la compilación al renovar
+el índice, porque el servidor da caché inmutable a los recursos. La web
+descarga los 17.120.880 bytes al consultar o recuperar un filtro. Android los
+incluye en el paquete.
+
+Una simulación local sobre una copia de 2.513 entradas encontró 762 con
+idioma y 116 en español. Para el ejemplo del usuario se realizaron 12 inicios
+manuales y se compararon las primeras ocho sugerencias. Tenían español
+confirmado 5 de 96 sin filtro y 96 de 96 con él. Los datos ausentes no
+permiten clasificar las demás como extranjeras. Esta prueba mide el
+cumplimiento del filtro. Falta evaluar la satisfacción en uso real.
+
+**Orden de publicación**. Actualizar receptor y web antes del APK (código 26).
+El receptor anuncia `review_comments` y `queue_language`. Un cliente nuevo
+retiene las valoraciones comentadas hasta conectar con un receptor compatible.
+Las sesiones antiguas siguen siendo válidas. Una web anterior no entiende el
+sufijo de idioma en el traspaso desde Android. La cola compartida transporta
+el idioma y excluye comentarios. Sin cambios de esquema SQLite.
+
+**Pruebas**. En una repetición de `scripts.check_web` el historial ya indicaba
+que había pasado la pista, pero aún faltaba la orden HTTP. Al terminar una
+canción, `App.tsx` guarda el nuevo estado antes de llamar a `sendSelection`.
+El recorrido espera ahora la respuesta de reproducción además del cambio de
+historial y comprueba la secuencia exacta. Probar ambos anchos, la selección
+manual durante el filtro, la edición de la valoración, un receptor antiguo
+y la reconexión sin duplicados.
+
 ## Actualización a 0.16.1
 
 Desplegar el receptor antes de publicar la web y Android (código 23).

@@ -33,12 +33,14 @@ class Event(BaseModel):
         "finish",
         "queue",
         "direction",
+        "language",
         "restart",
         "label",
         "ambience",
         "song",
         "placement",
         "review",
+        "song_fit",
         "previous",
         "shuffle",
         "unqueue",
@@ -56,6 +58,7 @@ class Event(BaseModel):
         "take_control",
     ]
     direction: Literal["seguir", "calma", "energia"]
+    language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
     track: TrackNumber | None = None
     current: TrackNumber | None = None
     automatic: int = Field(ge=0, le=2**53 - 1)
@@ -65,6 +68,7 @@ class Event(BaseModel):
     satisfaction: Score | None = None
     effort: Score | None = None
     corrections: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    comment: str | None = Field(default=None, max_length=2000)
     # Occurrence numbers belong to this session, never to a provider's catalogue.
     surface: Literal["android", "web", "local"] | None = None
     occurred_at: int | None = Field(default=None, ge=1, le=2**53 - 1)
@@ -117,12 +121,14 @@ class Event(BaseModel):
             raise ValueError("Medición incompatible con la acción.")
         if self.revision == 0 and self.phase is None:
             raise ValueError("Revisión inválida.")
+        if self.kind == "song_fit" and (self.track is None or self.phase is not None or self.outcome != "applied"):
+            raise ValueError("La valoración de canción necesita una pista y un resultado aplicado.")
         if self.kind == "review":
             if self.satisfaction is None or self.effort is None:
                 raise ValueError("Valoración de sesión incompleta.")
             if self.corrections is not None and self.corrections > self.automatic:
                 raise ValueError("Más correcciones que selecciones automáticas.")
-        elif any(x is not None for x in (self.satisfaction, self.effort, self.corrections)):
+        elif any(x is not None for x in (self.satisfaction, self.effort, self.corrections, self.comment)):
             raise ValueError("La valoración pertenece a una sesión.")
         if self.planned and (
             len(set(self.planned)) != len(self.planned) or self.current in self.planned

@@ -163,6 +163,19 @@ def check(browser, base: str, width: int) -> None:
     expect(button("Reproducir Inicio")).to_have_count(0)
     page.get_by_label("Buscar pistas").fill("")
     expect(button("Enviar cola a Spotify")).to_have_count(0)
+    expect(button("Aleatorio")).to_have_count(0)
+    expect(button("Idioma")).to_be_enabled()
+    expect(button("Encajó")).to_be_disabled()
+    expect(button("No encajó")).to_be_disabled()
+    expect(button("Valorar sesión")).to_be_in_viewport()
+    if os.getenv("DQUEUE_SHOTS"):
+        page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / f"ready-{width}.png")
+    button("Valorar sesión").click()
+    expect(page.get_by_text("Elige una canción para valorar", exact=False)).to_be_visible()
+    expect(button("Guardar valoración")).to_have_count(0)
+    button("Cerrar").click()
+    button("Dirección · Seguir").click()
+    expect(button("Dirección · Calma")).to_be_enabled()
     assert not CALLS
     with page.expect_response(base + "/api/spotify/play"):
         button("Reproducir Inicio").click()
@@ -190,9 +203,22 @@ def check(browser, base: str, width: int) -> None:
     page.wait_for_function("Math.abs(tabPlayer.seekTo - 90000) < 1500")
     assert page.evaluate("tabPlayer.state.paused")
     assert len(CALLS) == 1
-    button("Aleatorio").click()
-    expect(button("Aleatorio")).to_have_attribute("aria-pressed", "true")
-    button("Aleatorio").click()
+    button("Dirección · Calma").click()
+    button("Dirección · Energía").click()
+    expect(button("Encajó")).to_be_in_viewport()
+    button("Biblioteca").click()
+    button("Encajó").click()
+    expect(button("Encajó")).to_have_attribute("aria-pressed", "true")
+    button("Volver a la playlist").click()
+    expect(button("Encajó")).to_have_attribute("aria-pressed", "true")
+    button("No encajó").click()
+    expect(button("Encajó")).to_have_attribute("aria-pressed", "false")
+    button("Valorar sesión").click()
+    expect(button("No encajó · Inicio")).to_have_attribute("aria-pressed", "true")
+    button("No encajó · Inicio").click()
+    button("Cerrar").click()
+    expect(button("No encajó")).to_have_attribute("aria-pressed", "false")
+    assert len(CALLS) == 1 and page.evaluate("tabPlayer.state.paused")
     button("Repetir lista").click()
     button("Repetir canción").click()
     button("Desactivar repetición").click()
@@ -209,23 +235,42 @@ def check(browser, base: str, width: int) -> None:
     expect(page.get_by_text("Enviar cola", exact=False)).to_have_count(0)
     button("Reanudar Spotify").click()
     expect(button("Pausar Spotify")).to_be_enabled()
-    button("Más calma").click()
+    icons = set()
+    energy_box = button("Dirección · Seguir").bounding_box()
+    for before, after in (("Seguir", "Calma"), ("Calma", "Energía"), ("Energía", "Seguir"), ("Seguir", "Calma")):
+        control = button("Dirección · " + before)
+        expect(control).to_be_enabled()
+        expect(control).to_contain_text(before)
+        # Feather renders a font glyph alongside the short label.
+        glyph = control.text_content().replace(before, "").strip()
+        assert len(glyph) == 1 and control.bounding_box() == energy_box
+        icons.add(glyph)
+        if os.getenv("DQUEUE_SHOTS"):
+            control.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / f"energy-{width}-{before}.png")
+        control.click()
+        expect(button("Dirección · " + after)).to_be_visible()
+    assert len(icons) == 3
     assert len(CALLS) == 1 and abs(page.evaluate("tabPlayer.state.position") - 90000) < 1500
     if os.getenv("DQUEUE_SHOTS"):
         page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / f"player-{width}.png")
-    if width == 1280:
-        page.evaluate("tabPlayer.finish(true)")
-    else:
-        button("Siguiente en DQueue").click()
+    # The history renders before sendSelection completes the player request.
+    with page.expect_response(base + "/api/spotify/play"):
+        if width == 1280:
+            page.evaluate("tabPlayer.finish(true)")
+        else:
+            button("Siguiente en DQueue").click()
     expect(button("Reproducir Inicio")).to_contain_text("Ya pasó")
     assert CALLS == [("play", {"uris": [uri(i)]}) for i in (1, 3)]
     page.evaluate("uri=>tabPlayer.emit(uri)", uri(3))
-    page.evaluate("tabPlayer.finish(false)")
+    with page.expect_response(base + "/api/spotify/play"):
+        page.evaluate("tabPlayer.finish(false)")
     expect(button("Reproducir Tercera")).to_contain_text("Ya pasó")
     assert CALLS[-1] == ("play", {"uris": [uri(2)]})
     page.evaluate("uri=>tabPlayer.emit(uri)", uri(2))
     page.evaluate("tabPlayer.finish(false)")
     expect(page.get_by_text("Playlist recorrida")).to_be_visible()
+    expect(button("Valorar sesión")).to_be_enabled()
+    expect(button("Encajó")).to_be_disabled()
     assert len(CALLS) == 3
     button("Valorar esta escucha").click()
     completed = 3 if width == 1280 else 2
@@ -288,6 +333,30 @@ def check(browser, base: str, width: int) -> None:
         assert CALLS[-1] == ("play", {"uris": [uri(n)]})
         page.evaluate("uri=>tabPlayer.emit(uri)", uri(n))
         expect(button("Pausar Spotify")).to_be_enabled()
+    button("Repetir canción").click()
+    button("Desactivar repetición").click()
+    # The device changed tracks but omitted the player_state_changed callback.
+    with page.expect_response(base + "/api/spotify/control"):
+        page.evaluate("uri=>tabPlayer.emit(uri,false,179500)", uri(1))
+    queued = CALLS[-1][1]
+    assert queued in (uri(2), uri(3))
+    count = len(CALLS)
+    page.evaluate("""uri=>{
+        tabPlayer.state.track_window.current_track={uri};
+        tabPlayer.state.position=400;
+    }""", queued)
+    expect(button("Reproducir Inicio")).to_contain_text("Ya pasó")
+    assert len(CALLS) == count
+    # A silent rewind to zero must not start the same song over by default.
+    with page.expect_response(base + "/api/spotify/control"):
+        page.evaluate("uri=>tabPlayer.emit(uri,false,179500)", queued)
+    last = uri(3) if queued == uri(2) else uri(2)
+    assert CALLS[-1] == ("queue", last)
+    with page.expect_response(base + "/api/spotify/play"):
+        page.evaluate("tabPlayer.state.position=0")
+    assert CALLS[-1] == ("play", {"uris": [last]})
+    page.evaluate("uri=>tabPlayer.emit(uri)", last)
+    expect(button("Pausar Spotify")).to_be_enabled()
     button("Biblioteca").click()
     expect(button("Pausar Spotify")).to_be_visible()
     button("Desconectar").click()
@@ -410,6 +479,8 @@ def hosted(browser, tmp):
         assert url.hostname == "dqueue.salguerosantiago.dev"
         if url.path == "/web/":
             return route.fulfill(path=dist / "index.html")
+        if url.path == "/assets/languages-20261210.bin":
+            return route.fulfill(body=b"XXAAA2600003enXXAAA2600512es")
         if url.path.startswith(("/_expo/", "/assets/")):
             return route.fulfill(path=dist / url.path[1:])
         if url.path == "/catalog.bin":
@@ -533,15 +604,28 @@ def hosted(browser, tmp):
         expect(page.get_by_text("2499 canciones", exact=True)).to_be_visible(timeout=10000)
         expect(next_up.first).to_contain_text("Canción 512", timeout=15000)
         assert len(CALLS) == 1
-        button("Aleatorio").click()
-        expect(button("Aleatorio")).to_have_attribute("aria-pressed", "true")
-        shuffled = next_up.all_inner_texts()
-        assert len(shuffled) == len(set(shuffled)) == 8
-        button("Seguir").click()
+        expect(button("Aleatorio")).to_have_count(0)
+        ordered = next_up.all_inner_texts()
+        assert len(ordered) == len(set(ordered)) == 8
+        button("Dirección · Seguir").click()
         expect(next_up.first).to_contain_text("Canción 512")
-        assert next_up.all_inner_texts() != shuffled and len(CALLS) == 1
+        assert len(CALLS) == 1
+        button("Idioma").click()
+        expect(button("Español")).to_be_visible()
+        if os.getenv("DQUEUE_SHOTS"):
+            page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "languages.png", animations="disabled")
+        with page.expect_response(lambda r: r.url.endswith("/queue") and
+                                  (r.request.post_data_json.get("queue") or {}).get("language") == "es"):
+            button("Español").click()
+        assert phone_queue("read")["queue"]["language"] == "es"
+        expect(next_up).to_have_count(1)
+        expect(next_up.first).to_contain_text("Canción 512")
+        button("Idioma · Español").click()
+        button("Todos los idiomas").click()
+        expect(next_up).to_have_count(8)
+        assert len(CALLS) == 1
         print("Anchor, artist fallback and background reordering without replay OK")
-        button("Mi sesión").click()
+        button("Valorar sesión").click()
         expect(page.get_by_text("2 con estilo", exact=False)).to_be_visible()
         button("Cerrar").click()
         assert reads == list(range(0, total, 50)) and len(uploads) == 1
@@ -668,7 +752,8 @@ def hosted(browser, tmp):
         assert len(uploads) == before
         print("Membership baseline, 1-page check, equal-size swap and incomplete scan OK")
         assert decisions and all(e["surface"] == "web" for e in decisions)
-        assert {"shuffle", "direction", "queue", "play", "finish"} <= {e["kind"] for e in decisions}
+        assert {"direction", "queue", "play", "finish"} <= {e["kind"] for e in decisions}
+        assert not any(e["kind"] == "shuffle" for e in decisions)
         intents = {e['attempt'] for e in decisions if e.get('phase') == 'intent'}
         assert any(e.get('phase') == 'result' and e.get('outcome') == 'failed'
                    and e['attempt'] in intents for e in decisions)
@@ -687,7 +772,8 @@ def hosted(browser, tmp):
         source = hashlib.sha256(f"playlist|{phone['owner']}|{PLAYLIST}".encode()).hexdigest()
         order = hashlib.sha256((source + "|" + "|".join(uri(i) for i in (1, 2, 3))).encode()).hexdigest()
         CALLS.clear()
-        page.goto(mobile_auth.WEB_CALLBACK + f"#dq={source}.{order}.2.1")
+        page.goto(mobile_auth.WEB_CALLBACK + f"#dq={source}.{order}.2.1.es")
+        expect(button("Idioma · Español")).to_be_visible()
         expect(button("Reproducir Segunda")).to_have_attribute("aria-current", "true")
         assert page.url == mobile_auth.WEB_CALLBACK and not CALLS
         button("Tomar el control").click()
@@ -701,15 +787,41 @@ def hosted(browser, tmp):
         page.evaluate("uri=>tabPlayer.emit(uri,false,100)", uri(1))
         expect(button("Reproducir Segunda")).to_contain_text("Ya pasó")
         button("Pausar Spotify").click()
+        button("No encajó").click()
+        expect(button("No encajó")).to_have_attribute("aria-pressed", "true")
         button("Valorar esta escucha").click()
         expect(page.get_by_text("Segunda · Artista · Completada", exact=True)).to_be_visible()
+        button("Encajó · Segunda").click()
+        expect(button("No encajó · Inicio")).to_have_attribute("aria-pressed", "true")
+        if os.getenv("DQUEUE_SHOTS"):
+            page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "fits.png", animations="disabled")
+        button("No encajó · Inicio").click()
+        expect(button("No encajó · Inicio")).to_have_attribute("aria-pressed", "false")
+        button("Encajó · Inicio").click()
+        button("Cerrar").click()
+        expect(button("Encajó")).to_have_attribute("aria-pressed", "true")
+        button("Valorar sesión").click()
+        expect(button("Encajó · Segunda")).to_have_attribute("aria-pressed", "true")
+        expect(button("Encajó · Inicio")).to_have_attribute("aria-pressed", "true")
         button("Satisfacción 4").click()
         button("Esfuerzo 2").click()
+        page.get_by_label("Comentario", exact=True).fill("La transición fue brusca")
+        if os.getenv("DQUEUE_SHOTS"):
+            page.screenshot(path=Path(os.environ["DQUEUE_SHOTS"]) / "comment.png", animations="disabled")
         with page.expect_response(lambda r: r.url.endswith("/events") and r.request.method == "POST"
-                                  and any(e["kind"] == "review" for e in r.request.post_data_json["events"])) as rated:
+                                  and any(e.get("comment") == "La transición fue brusca" for e in r.request.post_data_json["events"])) as rated:
             button("Guardar valoración").click()
         assert rated.value.status == 200
+        marks = [e for e in decisions if e["kind"] == "song_fit"]
+        assert len(marks) == 4 and all(e.get("track_key") for e in marks)
+        assert {e.get("rating") for e in marks if e["track"] == 1} == {None,"like","dislike"}
         assert any(e["kind"] == "review" and e["satisfaction"] == 4 and e["effort"] == 2 for e in decisions)
+        assert any(e.get("comment") == "La transición fue brusca" for e in decisions)
+        assert len([e for e in decisions if e["kind"] == "review"]) == 1
+        assert any(e.get("language") == "es" and e["kind"] == "review" for e in decisions)
+        button("Valorar sesión").click()
+        expect(page.get_by_label("Comentario", exact=True)).to_have_value("La transición fue brusca")
+        button("Cerrar").click()
         assert any(e.get("end_signal") == "transition" and e.get("phase") == "result" for e in decisions)
         assert len(CALLS) == 2
         page.goto(mobile_auth.WEB_CALLBACK + f"#dq={source}.{'0' * 64}.2")

@@ -1,4 +1,4 @@
-"""Read-only operator check. No account names, track identifiers, tokens or raw events."""
+"""Read-only aggregates. Private review text requires --comments and one account database."""
 
 import json
 import sqlite3
@@ -6,6 +6,23 @@ import sys
 from contextlib import closing
 from itertools import groupby
 from pathlib import Path
+
+
+def song_fit_summary(db: sqlite3.Connection) -> dict:
+    row = db.execute("""
+        WITH marks AS (
+            SELECT json_extract(payload,'$.rating') AS rating,
+                   row_number() OVER (
+                       PARTITION BY session,json_extract(payload,'$.pass_number'),json_extract(payload,'$.track')
+                       ORDER BY revision DESC,json_extract(payload,'$.occurred_at') DESC,id DESC
+                   ) AS recency
+            FROM mobile_events WHERE json_extract(payload,'$.kind')='song_fit'
+        )
+        SELECT count(CASE WHEN rating='like' THEN 1 END),
+               count(CASE WHEN rating='dislike' THEN 1 END)
+        FROM marks WHERE recency=1
+    """).fetchone()
+    return dict(zip(('fit', 'not_fit'), row, strict=True))
 
 
 def review_summary(db: sqlite3.Connection) -> dict:
@@ -36,6 +53,39 @@ def review_summary(db: sqlite3.Connection) -> dict:
             strict=True,
         )
     )
+
+
+def review_comments(path: Path) -> list[dict]:
+    """Explicit private inspection of the latest comment on each rated pass."""
+    if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
+        raise ValueError("Invalid database path")
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        rows = db.execute("""
+            WITH ratings AS (
+                SELECT session, revision, received_at,
+                       json_extract(payload,'$.pass_number') AS pass_number,
+                       json_extract(payload,'$.current') AS current_track,
+                       json_extract(payload,'$.language') AS language,
+                       json_extract(payload,'$.direction') AS direction,
+                       json_extract(payload,'$.satisfaction') AS satisfaction,
+                       json_extract(payload,'$.effort') AS effort,
+                       json_extract(payload,'$.comment') AS comment,
+                       row_number() OVER (
+                           PARTITION BY session,json_extract(payload,'$.pass_number')
+                           ORDER BY revision DESC,json_extract(payload,'$.occurred_at') DESC,id DESC
+                       ) AS recency
+                FROM mobile_events WHERE json_extract(payload,'$.kind')='review'
+            )
+            SELECT session,pass_number,revision,received_at,current_track,language,
+                   direction,satisfaction,effort,comment FROM ratings
+            WHERE recency=1 AND comment IS NOT NULL AND comment!=''
+            ORDER BY received_at,session,pass_number
+        """).fetchall()
+    fields = ("session", "pass_number", "revision", "received_at", "current_track",
+              "language", "direction", "satisfaction", "effort", "comment")
+    return [dict(zip(fields, row, strict=True)) for row in rows]
 
 
 def skip_summary(db: sqlite3.Connection) -> dict:
@@ -199,6 +249,7 @@ def inspect_database(path: Path) -> dict:
                     result[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             if "mobile_events" in tables:
                 result["reviews"] = review_summary(db)
+                result["song_fits"] = song_fit_summary(db)
                 result["skips"] = skip_summary(db)
                 result["listening"] = listening_summary(db)
                 result["event_sources"] = dict(
@@ -228,4 +279,9 @@ def audit(directory: Path) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(Path(sys.argv[1])), indent=2))
+    if len(sys.argv) == 3 and sys.argv[1] == "--comments":
+        print(json.dumps(review_comments(Path(sys.argv[2])), indent=2, ensure_ascii=False))
+    elif len(sys.argv) == 2:
+        print(json.dumps(audit(Path(sys.argv[1])), indent=2))
+    else:
+        raise SystemExit("Uso: audit_mobile.py DIRECTORIO | --comments BASE_DE_CUENTA")

@@ -1,4 +1,4 @@
-import type {Session,Track,PassReview} from './App';
+import type {Session,Track,PassReview,SongFit} from './App';
 import type {SkipTiming} from './phonePlayback';
 import {accumulate,personalize,type Choice,type Evidence,type Observation} from './emotion';
 import {create,uid,coverage,validatePatch,validContext,type Catalog,type Gap,fingerprints,normalizeISRC} from './phoneQueue';
@@ -7,6 +7,21 @@ import * as mobile from './androidSpotify';
 
 let guestFiles:Blob[]=[];
 let guestState:Session|undefined;
+const guestFits = new Map<string,Record<number,SongFit>>();
+const fitKey = (s:Session) => `song-fit:${s.id}:${s.pass_number}`;
+export async function songFits(s:Session):Promise<Record<number,SongFit>> {
+  if (!mobile.identity()) return guestFits.get(fitKey(s)) ?? {};
+  return (await read((await db()).transaction('state').objectStore('state').get(fitKey(s)))) ?? {};
+}
+export async function saveSongFit(s:Session, track:number, rating:SongFit|null) {
+  if (!mobile.identity()) {
+    const fits={...await songFits(s)};
+    if (rating) fits[track]=rating; else delete fits[track];
+    guestFits.set(fitKey(s),fits);
+    return;
+  }
+  await save(s,'song_fit',track,rating ?? undefined);
+}
 let boundOwner:string|undefined;
 let database: Promise<IDBDatabase> | undefined;
 function db() {
@@ -507,6 +522,14 @@ export async function save(s:Session, kind:string, target?:number, rating?:strin
   const remote=!!s.tracks[0]?.spotify_uri;
   const owner=mobile.identity()?.owner;
   if (!owner) {if (!remote) guestState=s;return;}
+  if (kind==='language' && !mobile.queueLanguage()) {
+    if (!remote) {
+      const tx=(await db()).transaction('state','readwrite');
+      tx.objectStore('state').put(s,'local');
+      await done(tx);
+    }
+    return;
+  }
   const id = uid();
   const occurred_at=Date.now();
   const track = s.tracks[(target ?? 0)-1];
@@ -532,6 +555,7 @@ export async function save(s:Session, kind:string, target?:number, rating?:strin
     outcome:details && 'phase' in details && details.phase==='intent'?undefined:outcome,algorithm:'phone-v2',
     previous,planned,manual:s.manual_queue.length,
     track:target, current:s.current_id,direction:s.direction,rating,
+    language:mobile.queueLanguage() ? s.language : undefined,
     current_key,track_key,
     ...(extended && {source_key:s.queueKey?.source,
       planned_keys:suggested.length && suggested.every(Boolean) ? suggested : undefined,
@@ -539,9 +563,16 @@ export async function save(s:Session, kind:string, target?:number, rating?:strin
     energy:kind === 'label' ? track.label ?? 'auto' : undefined,
     ambiences:kind === 'ambience' ? track.ambiences : undefined,
     satisfaction:review?.satisfaction,effort:review?.effort,corrections:review?.corrections,
+    comment:review?.comment,
     automatic:s.automatic ?? 0,...details};
-  const tx = (await db()).transaction(remote ? ['events'] : ['state','events'],'readwrite');
-  if (!remote) tx.objectStore('state').put(s,'local');
+  const tx = (await db()).transaction(remote && kind!=='song_fit' ? ['events'] : ['state','events'],'readwrite');
+  if (kind==='song_fit') {
+    const state=tx.objectStore('state');
+    const fits:Record<number,SongFit>=(await read(state.get(fitKey(s)))) ?? {};
+    if (rating) fits[target!]=rating as SongFit; else delete fits[target!];
+    state.put(fits,fitKey(s));
+  }
+  if (!remote && kind!=='song_fit') tx.objectStore('state').put(s,'local');
   tx.objectStore('events').add(event,id);
   await done(tx);
   schedule();
@@ -577,6 +608,28 @@ function schedule(wait=800) {
   timer=setTimeout(flush, wait);
 }
 
+function sendableEvents(store:IDBDatabase, allowComments:boolean, allowLanguage:boolean, allowSongFit:boolean):Promise<any[]> {
+  return new Promise((resolve,reject) => {
+    const events:any[]=[];
+    const request=store.transaction('events').objectStore('events').openCursor();
+    let bytes=0;
+    request.onerror=()=>reject(request.error);
+    request.onsuccess=()=>{
+      const cursor=request.result;
+      if (!cursor || events.length===100) {resolve(events);return;}
+      const event=cursor.value;
+      if ((allowComments || event.comment===undefined || event.comment===null) &&
+          (allowLanguage || event.kind!=='language') && (allowSongFit || event.kind!=='song_fit')) {
+        // A full batch of long multilingual comments can exceed the proxy's 512 KiB limit.
+        bytes+=new TextEncoder().encode(JSON.stringify(event)).length+1;
+        if (events.length && bytes>500_000) {resolve(events);return;}
+        events.push(event);
+      }
+      cursor.continue();
+    };
+  });
+}
+
 async function flush() {
   const owner=mobile.identity()?.owner;
   if (!owner || !onChange) return;
@@ -585,15 +638,21 @@ async function flush() {
   try {
     const store=await db();
     while (mobile.identity()?.owner===owner) {
-      const events=await read(store.transaction('events').objectStore('events').getAll(undefined,100));
+      const language=mobile.queueLanguage();
+      const events=await sendableEvents(store,mobile.reviewComments(),language,mobile.songFit());
       if (!events.length) {
+        const count=await pending();
+        if (count) {
+          onChange?.(count,'Datos guardados, esperando un receptor compatible.');
+          return;
+        }
         delay=3000;
         onChange?.(0,'Al día');
         return;
       }
       onChange?.(await pending(),mobile.canSync() ? 'Sincronizando…' : mobile.waitReason());
       if (!mobile.canSync()) return;
-      const result=await mobile.upload(owner,events);
+      const result=await mobile.upload(owner,language ? events : events.map(({language:_,...event})=>event));
       if (!onChange || mobile.identity()?.owner!==owner) return;
       if (!Array.isArray(result?.accepted) || result.accepted.length!==events.length ||
           !events.every((e,i)=>result.accepted[i]===e.id))
